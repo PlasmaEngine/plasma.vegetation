@@ -23,7 +23,7 @@ namespace
 {
   /// The panel in a scene's frame in the engine shell.
   constexpr const char* s_szShellPanelId = "Vegetation";
-  constexpr const char* s_szPanelIcon = ":/EditorPluginVegetation/Paint.svg";
+  constexpr const char* s_szPanelIcon = ":/AssetIcons/Vegetation_Type.svg";
 
   bool IsSceneDocument(const plDocument* pDocument)
   {

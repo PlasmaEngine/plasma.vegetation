@@ -45,14 +45,13 @@ void plVegetationPaintActions::MapActions()
       plLog::Warning("Action map '{0}' not found - the Vegetation tool will not appear in that menu.", szMapping);
   }
 
+  // Fill stays in the Scene menu and the Vegetation panel; the toolbar only holds the paint tool.
   const char* szToolBars[] = {"EditorPluginScene_DocumentToolBar", "EditorPluginScene_Scene2ToolBar"};
   for (const char* szMapping : szToolBars)
   {
     if (plActionMap* pMap = plActionMapManager::GetActionMap(szMapping))
     {
       pMap->MapAction(s_hPaintTool, "GizmoCategory", 5.6f);
-      // Menus build their actions lazily; the toolbar instantiates Fill with the document, so scripts can run it too.
-      pMap->MapAction(s_hLayerFill, "GizmoCategory", 5.61f);
     }
     else
       plLog::Warning("Action map '{0}' not found - the Vegetation tool will not appear in that toolbar.", szMapping);
