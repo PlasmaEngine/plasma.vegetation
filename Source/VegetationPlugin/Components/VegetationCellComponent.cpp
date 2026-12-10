@@ -67,11 +67,11 @@ plCVarFloat cvar_VegetationCellShellFadeDistance("Vegetation.CellShell.FadeDista
 plCVarFloat cvar_VegetationCellShellVoxelSize("Vegetation.CellShell.VoxelSize", 0.6f, plCVarFlags::Default,
   "Metres: the voxel grid of the cells' merged voxel shells. Cells rebuild when it changes");
 
-/// Builds a cell's merged voxel shell on a task from a copy of what it needs.
-class plVegetationCellShellTask final : public plTask
+/// Builds a cell's merged voxel shell on a background job from a copy of what it needs.
+class plVegetationCellShellTask final : public plRefCounted
 {
 public:
-  plVegetationCellShellTask() { ConfigureTask("Vegetation Cell Shell", plTaskNesting::Never); }
+  void Execute() { m_bSucceeded = plVegetationCellShellBuilder::Build(m_Trees, m_vOrigin, m_Settings, m_Mesh, &m_Stats).Succeeded(); }
 
   plDynamicArray<plVegetationCellShellTree> m_Trees;
   plHybridArray<plSharedPtr<plVegetationVoxelProxy>, 8> m_Proxies; ///< keeps the trees' proxies alive
@@ -81,9 +81,6 @@ public:
   plMeshResourceDescriptor m_Mesh;
   plVegetationCellShellStats m_Stats;
   bool m_bSucceeded = false;
-
-private:
-  virtual void Execute() override { m_bSucceeded = plVegetationCellShellBuilder::Build(m_Trees, m_vOrigin, m_Settings, m_Mesh, &m_Stats).Succeeded(); }
 };
 
 extern plCVarInt cvar_VegetationRayTracingLodOverride;
@@ -1227,7 +1224,7 @@ void plVegetationCellComponent::EmitCompositeBatch(const CompositeBatch& batch, 
 void plVegetationCellComponent::ReleaseShell(const plRenderDataManager* pRenderDataManager) const
 {
   if (m_Shell.m_pTask != nullptr)
-    plTaskSystem::WaitForGroup(m_Shell.m_TaskGroup);
+    m_Shell.m_TaskGroup.Wait();
 
   if (pRenderDataManager != nullptr && !m_Shell.m_Offset.IsInvalidated())
     pRenderDataManager->DeleteInstanceData(m_Shell.m_Offset);
@@ -1246,7 +1243,7 @@ void plVegetationCellComponent::UpdateShell(const plVegetationWorldModule& modul
   }
 
   // A finished build replaces the shell; until then the previous one (if any) keeps drawing.
-  if (m_Shell.m_pTask != nullptr && plTaskSystem::IsTaskGroupFinished(m_Shell.m_TaskGroup))
+  if (m_Shell.m_pTask != nullptr && m_Shell.m_TaskGroup.IsFinished())
   {
     plVegetationCellShellTask& task = *m_Shell.m_pTask;
     m_Shell.m_hMesh.Invalidate();
@@ -1377,7 +1374,10 @@ void plVegetationCellComponent::UpdateShell(const plVegetationWorldModule& modul
         m_Shell.m_fImpostorDistance = fImpostorDistance;
         m_Shell.m_fShadowCullDistance = fShadowCull * plMath::Max(cvar_VegetationDrawDistanceScale.GetValue(), 0.0f);
         m_Shell.m_pTask = pTask;
-        m_Shell.m_TaskGroup = plTaskSystem::StartSingleTask(pTask, plTaskPriority::LongRunning);
+        m_Shell.m_TaskGroup = Plasma::JobSystem::DispatchTracked(
+          [pTask]()
+          { pTask->Execute(); },
+          Plasma::JobLane::Background, Plasma::JobFlags::Leaf, "Vegetation Cell Shell");
       }
     }
   }
