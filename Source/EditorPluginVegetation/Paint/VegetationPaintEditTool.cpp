@@ -292,7 +292,7 @@ void plVegetationPaintEditTool::StrokeSegment(const plVec3& vCenter, const plVec
       // which repeats it on the stroke preview so the removal shows up right away.
       plVegetationStrokeRequest request;
       FillRequest(request, m_StrokeMode, vCenter, vNormal);
-      request.m_uiSeed = plHashingUtils::xxHash32(&vCenter, sizeof(plVec3)) ^ m_uiStrokeId;
+      request.m_uiSeed = plHashingUtils::StableHash32(&vCenter, sizeof(plVec3)) ^ m_uiStrokeId;
       request.m_bStrokePreview = true;
       request.m_bMirrorOnly = true;
 
@@ -422,7 +422,7 @@ void plVegetationPaintEditTool::FillRect(const plVec3& vCorner0, const plVec3& v
   if (vMax.x - vMin.x < 0.5f || vMax.y - vMin.y < 0.5f)
     return;
 
-  FillWithPanelSettings(0.5f * (vMin + vMax), vMax - vMin, plHashingUtils::xxHash32(&vMin, sizeof(plVec2), plHashingUtils::xxHash32(&vMax, sizeof(plVec2))));
+  FillWithPanelSettings(0.5f * (vMin + vMax), vMax - vMin, plHashingUtils::StableHash32(&vMin, sizeof(plVec2), plHashingUtils::StableHash32(&vMax, sizeof(plVec2))));
 }
 
 void plVegetationPaintEditTool::FillLayer()
@@ -538,7 +538,7 @@ void plVegetationPaintEditTool::RollPlaceSeed()
 {
   // Independent of the cursor position on purpose: the ghost keeps its yaw and scale while the mouse moves and only
   // re-rolls after a plant was placed.
-  m_uiPlaceSeed = plHashingUtils::xxHash32(&m_uiPlaceSeed, sizeof(m_uiPlaceSeed), static_cast<plUInt32>(plTime::Now().GetNanoseconds()));
+  m_uiPlaceSeed = plHashingUtils::StableHash32(&m_uiPlaceSeed, sizeof(m_uiPlaceSeed), static_cast<plUInt32>(plTime::Now().GetNanoseconds()));
   if (m_uiPlaceSeed == 0)
     m_uiPlaceSeed = 1;
 }
@@ -548,7 +548,7 @@ void plVegetationPaintEditTool::SendSegment(plVegetationBrushMode::Enum mode, co
   plVegetationStrokeRequest request;
   FillRequest(request, mode, vCenter, vNormal);
   request.m_uiSegment = m_uiNextSegment++;
-  request.m_uiSeed = mode == plVegetationBrushMode::Place ? m_uiPlaceSeed : plHashingUtils::xxHash32(&vCenter, sizeof(plVec3)) ^ (m_uiStrokeId * 7919u + request.m_uiSegment);
+  request.m_uiSeed = mode == plVegetationBrushMode::Place ? m_uiPlaceSeed : plHashingUtils::StableHash32(&vCenter, sizeof(plVec3)) ^ (m_uiStrokeId * 7919u + request.m_uiSegment);
 
   // Place commits immediately, so only paint stamps feed the stroke preview.
   if (mode == plVegetationBrushMode::Paint)

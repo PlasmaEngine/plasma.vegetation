@@ -129,7 +129,7 @@ public:
 
   static float ClampTexelSize(float fTexelSize);
 
-  /// \brief Deterministic per-type seed for GrassHash (xxHash32 of the type guid string).
+  /// \brief Deterministic per-type seed for GrassHash (StableHash32String of the type guid string).
   static plUInt32 GetTypeSeed(plStringView sType);
 
   void Serialize(plStreamWriter& inout_stream) const;

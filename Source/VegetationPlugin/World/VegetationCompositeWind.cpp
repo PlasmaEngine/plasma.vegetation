@@ -27,12 +27,12 @@ plUInt32 plVegetationCompositeWindTiles::ChooseVariant(const plVec3& vPosition, 
 
   // Centimetre grid, so the choice does not depend on float noise in the position.
   const plInt32 key[3] = {static_cast<plInt32>(plMath::Floor(vPosition.x * 100.0f)), static_cast<plInt32>(plMath::Floor(vPosition.y * 100.0f)), uiSeed};
-  return plHashingUtils::xxHash32(key, sizeof(key), 0x5eedu) % uiVariantCount;
+  return plHashingUtils::StableHash32(key, sizeof(key), 0x5eedu) % uiVariantCount;
 }
 
 void plVegetationCompositeWindTiles::ComputeVariantParams(plUInt64 uiTileKey, plUInt32 uiVariant, plUInt32 uiVariantCount, float& out_fPhase, float& out_fStiffnessScale)
 {
-  const plUInt32 uiHash = plHashingUtils::xxHash32(&uiTileKey, sizeof(uiTileKey), uiVariant);
+  const plUInt32 uiHash = plHashingUtils::StableHash32(&uiTileKey, sizeof(uiTileKey), uiVariant);
   const float fJitter = static_cast<float>(uiHash & 0xFFFF) / 65535.0f - 0.5f;
   const float fStiffness = static_cast<float>(uiHash >> 16) / 65535.0f;
 

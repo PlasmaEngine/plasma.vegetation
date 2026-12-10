@@ -446,7 +446,7 @@ namespace
 
     // the same settings fill each layer differently
     const plUuid guid = pComponent->GetGuid();
-    out_request.m_uiSeed = plHashingUtils::xxHash32(&guid, sizeof(plUuid), settings.m_uiSeed);
+    out_request.m_uiSeed = plHashingUtils::StableHash32(&guid, sizeof(plUuid), settings.m_uiSeed);
     return plStatus(PL_SUCCESS);
   }
 

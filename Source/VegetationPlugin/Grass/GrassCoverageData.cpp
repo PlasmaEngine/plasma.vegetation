@@ -162,7 +162,7 @@ float plGrassCoverageData::ClampTexelSize(float fTexelSize)
 
 plUInt32 plGrassCoverageData::GetTypeSeed(plStringView sType)
 {
-  return plHashingUtils::xxHash32String(sType);
+  return plHashingUtils::StableHash32String(sType);
 }
 
 void plGrassCoverageData::Serialize(plStreamWriter& inout_stream) const

@@ -140,7 +140,7 @@ namespace
   /// for the Foliage Representation view mode.
   plUInt32 MakeInstanceSeed(const plVegetationCellInstance& inst, plUInt32 uiRepresentation)
   {
-    const plUInt32 uiHash = plHashingUtils::xxHash32(&inst.m_vPosition, sizeof(plVec3)) ^ inst.m_uiColorSeed;
+    const plUInt32 uiHash = plHashingUtils::StableHash32(&inst.m_vPosition, sizeof(plVec3)) ^ inst.m_uiColorSeed;
     return (uiHash & FOLIAGE_REPRESENTATION_SEED_MASK) | (uiRepresentation << FOLIAGE_REPRESENTATION_SHIFT);
   }
 
@@ -1284,7 +1284,7 @@ void plVegetationCellComponent::UpdateShell(const plVegetationWorldModule& modul
   // What the shell is built from: every composite type with a voxel proxy and an impostor.
   const float fDensity = plMath::Clamp(cvar_VegetationDensityScale.GetValue(), 0.0f, 1.0f);
   const float fVoxelSize = plMath::Max(cvar_VegetationCellShellVoxelSize.GetValue(), 0.1f);
-  plUInt32 uiTypeCounters = plHashingUtils::xxHash32(&fDensity, sizeof(float), plHashingUtils::xxHash32(&fVoxelSize, sizeof(float)));
+  plUInt32 uiTypeCounters = plHashingUtils::StableHash32(&fDensity, sizeof(float), plHashingUtils::StableHash32(&fVoxelSize, sizeof(float)));
   for (const plVegetationCellGroup& group : m_pCell->m_Groups)
   {
     plResourceLock<plVegetationTypeResource> pType(group.m_hType, plResourceAcquireMode::PointerOnly);
@@ -1416,7 +1416,7 @@ void plVegetationCellComponent::EmitShell(const plVegetationWorldModule& module,
     const float fRadius = cellBounds.IsValid() ? cellBounds.m_fSphereRadius : plVegetationCellSize;
 
     plPerInstanceData& instance = data[0];
-    const plUInt32 uiSeed = (plHashingUtils::xxHash32(&m_pCell->m_vOrigin, sizeof(plVec3)) & FOLIAGE_REPRESENTATION_SEED_MASK) | (FOLIAGE_REPRESENTATION_MERGED_CELL << FOLIAGE_REPRESENTATION_SHIFT);
+    const plUInt32 uiSeed = (plHashingUtils::StableHash32(&m_pCell->m_vOrigin, sizeof(plVec3)) & FOLIAGE_REPRESENTATION_SEED_MASK) | (FOLIAGE_REPRESENTATION_MERGED_CELL << FOLIAGE_REPRESENTATION_SHIFT);
     plRenderDataManager::FillPerInstanceData(instance, nullptr, transform, GetUniqueIdForRendering(), plColor(m_Shell.m_fShadowCullDistance, 0.0f, 0.0f, 1.0f), plVec4(fCellStart, fCellFade, fImpostorStart, fImpostorFade), fRadius, uiSeed);
     instance.Wind = vCamera;
   }
@@ -1747,7 +1747,7 @@ void plVegetationCellComponent::BuildRTGroup(const plVegetationCellGroup& group,
     bounds.ExpandToInclude(inst.m_vPosition + plVec3(fInstanceRadius));
 
     // CustomData as the raster batches write it, with the LOD crossfade off.
-    const plUInt32 uiSeed = plHashingUtils::xxHash32(&inst.m_vPosition, sizeof(plVec3)) ^ inst.m_uiColorSeed;
+    const plUInt32 uiSeed = plHashingUtils::StableHash32(&inst.m_vPosition, sizeof(plVec3)) ^ inst.m_uiColorSeed;
     const plVec4 vCustomData(0.0f, 1.0e9f, fInstanceRadius, 0.0f);
     plRenderDataManager::FillPerInstanceData(instanceData[i], nullptr, transform, uiOwnerId, seedColors[inst.m_uiColorSeed], vCustomData, fInstanceRadius, uiSeed);
   }
