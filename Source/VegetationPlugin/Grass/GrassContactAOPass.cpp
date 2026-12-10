@@ -6,6 +6,7 @@
 #include <RendererCore/Pipeline/ViewData.h>
 #include <RendererCore/RenderContext/BindGroupBuilder.h>
 #include <RendererCore/RenderContext/RenderContext.h>
+#include <RendererCore/RenderGraph/RenderGraph.h>
 #include <RendererCore/RenderGraph/RenderGraphPassBuilder.h>
 #include <RendererFoundation/Device/Device.h>
 #include <Shaders/Vegetation/Grass/GrassContactAOConstants.h>
