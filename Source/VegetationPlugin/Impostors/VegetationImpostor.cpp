@@ -3,7 +3,7 @@
 #include <Foundation/Containers/HashTable.h>
 #include <Foundation/IO/MemoryStream.h>
 #include <Foundation/IO/Stream.h>
-#include <Foundation/Threading/TaskSystem.h>
+#include <Foundation/Threading/JobSystem.h>
 #include <Texture/Image/Formats/DdsFileFormat.h>
 #include <Texture/Image/ImageConversion.h>
 #include <VegetationPlugin/Impostors/VegetationImpostor.h>
@@ -665,7 +665,7 @@ plResult plVegetationImpostorBaker::Bake(const plVegetationImpostorBakeMesh& mes
   const BakeContext context{&mesh, vCenter, fRadius, uiViews, uiRes, uiMips, &albedo, &normalDepth};
   const BakeContext* pContext = &context;
 
-  plTaskSystem::ParallelForIndexed(0u, uiViews * uiViews, [pContext](plUInt32 uiStart, plUInt32 uiEnd)
+  Plasma::ParallelFor<plUInt32>(0u, uiViews * uiViews, 1u, [pContext](plUInt32 uiStart, plUInt32 uiEnd)
     {
       const plVegetationImpostorBakeMesh& mesh = *pContext->m_pMesh;
       const plVec3 vCenter = pContext->m_vCenter;

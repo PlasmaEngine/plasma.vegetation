@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Foundation/Threading/Mutex.h>
-#include <Foundation/Threading/TaskSystem.h>
+#include <Foundation/Threading/JobSystem.h>
 #include <Foundation/Types/SharedPtr.h>
 #include <RendererCore/Components/RenderComponent.h>
 #include <RendererCore/Meshes/MeshResource.h>
@@ -209,7 +209,7 @@ private:
     float m_fShadowCullDistance = 0.0f;     ///< the largest shadow distance of its types
     plUInt64 m_uiUpdateFrame = 0xFFFFFFFFFFFFFFFF;
     plSharedPtr<plVegetationCellShellTask> m_pTask;
-    plTaskGroupID m_TaskGroup;
+    Plasma::JobHandle m_TaskGroup;
     plUInt32 m_uiTaskVersion = 0xFFFFFFFF;
     plUInt32 m_uiTaskTypeCounters = 0xFFFFFFFF;
     plInstanceDataOffset m_Offset;
