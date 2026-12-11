@@ -849,7 +849,7 @@ void plVegetationPanelView::DrawHint()
     x += fToken;
   }
 
-  m_HintWriter.Publish(GetSurface()->GetBlackboard(), s_sHintDraw);
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), s_sHintDraw, m_HintWriter);
 }
 
 void plVegetationPanelView::ClampScroll()
