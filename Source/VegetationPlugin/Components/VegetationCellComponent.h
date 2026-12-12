@@ -20,7 +20,7 @@ struct plSceneRegistryRTChunk;
 class plVegetationWorldModule;
 class plRenderDataManager;
 
-using plVegetationCellComponentManager = plComponentManager<class plVegetationCellComponent, plBlockStorageType::FreeList>;
+using plVegetationCellComponentManager = plComponentManager<class plVegetationCellComponent>;
 
 /// \brief Internal render component on each vegetation cell object. Created by plVegetationWorldModule, never placed
 /// by hand. Culls its cell's instances against the view, picks LODs and emits one instanced mesh batch per

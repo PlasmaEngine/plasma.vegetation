@@ -5,7 +5,7 @@
 #include <RendererCore/Pipeline/RenderData.h>
 #include <VegetationPlugin/Grass/GrassGpuManager.h>
 
-using plGrassRenderComponentManager = plComponentManager<class plGrassRenderComponent, plBlockStorageType::FreeList>;
+using plGrassRenderComponentManager = plComponentManager<class plGrassRenderComponent>;
 
 /// \brief Internal render owner of one grass source. Created by plGrassSurfaceComponent and plVegetationWorldModule on
 /// a generated child object, never placed by hand and never serialized. Its bounds drive spatial culling; for every

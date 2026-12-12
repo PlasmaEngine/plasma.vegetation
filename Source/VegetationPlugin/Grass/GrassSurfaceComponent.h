@@ -7,7 +7,7 @@
 #include <VegetationPlugin/Grass/GrassGpuManager.h>
 #include <VegetationPlugin/Grass/GrassTypeResource.h>
 
-class PL_VEGETATIONPLUGIN_DLL plGrassSurfaceComponentManager : public plComponentManager<class plGrassSurfaceComponent, plBlockStorageType::Compact>
+class PL_VEGETATIONPLUGIN_DLL plGrassSurfaceComponentManager : public plComponentManager<class plGrassSurfaceComponent>
 {
 public:
   plGrassSurfaceComponentManager(plWorld* pWorld);
