@@ -76,6 +76,39 @@ public static class PlasmaPackageSdk
         return context.Architecture == TargetArchitecture.X64 ? "x64" : "arm64";
     }
 
+    /// \brief The Android API level package binaries are built for: the minimum the engine's Android player runs on.
+    public const int AndroidMinSdkVersion = 29;
+
+    /// \brief Position-independent code for the Android API level. Third-party modules folded into a package's shared
+    /// objects add these too.
+    public static void AddAndroidCompilerFlags(ModuleRules rules, BuildContext context)
+    {
+        rules.AdditionalCompilerFlags.Add("-fPIC");
+        rules.AdditionalCompilerFlags.Add($"--target={AndroidTargetTriple(context)}");
+    }
+
+    /// \brief Links against the Android API level and the shared C++ runtime (libc++_shared.so), the one copy the
+    /// engine's and every package's shared objects in the APK use, instead of a static copy in each.
+    private static void AddAndroidLinkerFlags(ModuleRules rules, BuildContext context)
+    {
+        rules.AdditionalLinkerFlags.Add($"--target={AndroidTargetTriple(context)}");
+        rules.AdditionalLinkerFlags.Add("-nostdlib++");
+        rules.AdditionalLinkerFlags.Add("-lc++_shared");
+
+        // Every symbol must resolve against the SDK's engine libraries, so an SDK without Binaries/Android_<config> fails the link.
+        rules.AdditionalLinkerFlags.Add("-Wl,--no-undefined");
+
+        // Google Play requires native libraries whose segments are aligned for 16 KB memory pages.
+        rules.AdditionalLinkerFlags.Add("-Wl,-z,max-page-size=16384");
+        rules.AdditionalLinkerFlags.Add("-Wl,-z,common-page-size=16384");
+    }
+
+    private static string AndroidTargetTriple(BuildContext context)
+    {
+        var architecture = context.Architecture == TargetArchitecture.X64 ? "x86_64" : "aarch64";
+        return $"{architecture}-linux-android{AndroidMinSdkVersion}";
+    }
+
     /// \brief Include paths, defines and engine import libraries. Every package module needs this.
     public static void ConfigureSdkConsumer(ModuleRules rules, BuildContext context)
     {
@@ -125,7 +158,8 @@ public static class PlasmaPackageSdk
         if (context.Platform == TargetPlatform.Android)
         {
             rules.PrivateDefinitions.Add("ANDROID");
-            rules.AdditionalCompilerFlags.Add("-fPIC");
+            AddAndroidCompilerFlags(rules, context);
+            AddAndroidLinkerFlags(rules, context);
         }
 
         AddImportLibrary(rules, context, "plFoundation");
@@ -274,16 +308,16 @@ public static class PlasmaPackageSdk
         var library = Path.Combine(SdkBinaryDirectory(context),
             outputName + (context.Platform == TargetPlatform.Windows ? ".lib" : context.Platform == TargetPlatform.Mac ? ".dylib" : ".so"));
 
-        if (!File.Exists(library))
-        {
-            return;
-        }
-
+        // An SDK that has not built a configuration has no import library for it. On Android a missing shared object
+        // fails the link instead, naming the library.
         if (context.Platform == TargetPlatform.Windows)
         {
-            rules.PublicLibraries.Add(library);
+            if (File.Exists(library))
+            {
+                rules.PublicLibraries.Add(library);
+            }
         }
-        else
+        else if (context.Platform == TargetPlatform.Android || File.Exists(library))
         {
             AddSharedObject(rules, library);
         }
