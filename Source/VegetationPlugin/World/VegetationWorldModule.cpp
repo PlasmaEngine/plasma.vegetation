@@ -1562,6 +1562,8 @@ void plVegetationWorldModule::UnregisterBones(plVegetationCellGroup& ref_group)
 
 void plVegetationWorldModule::UpdateCompositeBones()
 {
+  plStats::SetStat("Vegetation/CompositeSetRebuilds", m_iCompositeFills.Set(0));
+  plStats::SetStat("Vegetation/CompositeInstanceBytesWritten", m_iCompositeInstanceBytes.Set(0));
   m_uiStandaloneCompositeTrees = 0;
   m_uiBlendingCompositeTrees = 0;
 

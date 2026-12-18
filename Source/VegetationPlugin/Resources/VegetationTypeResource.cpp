@@ -1,5 +1,7 @@
 #include <VegetationPlugin/VegetationPluginPCH.h>
 
+#include <RendererCore/Meshes/FoliageSwitch.h>
+
 #include <Core/Graphics/Geometry.h>
 #include <Core/ResourceManager/ResourceManager.h>
 #include <RendererCore/Pipeline/RenderData.h>
@@ -615,12 +617,7 @@ const plVegetationImpostorGpu* plVegetationTypeResource::GetImpostor(bool& out_b
 
 float plVegetationCompositeInfo::ComputeSwitchDistance(float fSwitchError, float fScale, float fViewportHeight, float fTanHalfFovY, float fErrorPixels)
 {
-  // The merged mesh's finest error, at this distance, projects to fErrorPixels on a viewport fViewportHeight tall: the
-  // same switch plFoliageCompositeComponent makes.
-  if (fSwitchError <= 0.0f || fViewportHeight <= 0.0f || fTanHalfFovY <= 0.0f)
-    return 0.0f;
-
-  return fSwitchError * fScale * fViewportHeight / (2.0f * fTanHalfFovY * plMath::Max(fErrorPixels, 0.01f));
+  return plFoliageSwitch::Project(fSwitchError, fScale, fViewportHeight, fTanHalfFovY, fErrorPixels);
 }
 
 void plVegetationCompositeInfo::ComputeSway(const plFoliageSkeleton* pSkeleton)

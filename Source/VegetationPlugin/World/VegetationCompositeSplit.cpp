@@ -1,5 +1,7 @@
 #include <VegetationPlugin/VegetationPluginPCH.h>
 
+#include <RendererCore/Meshes/FoliageSwitch.h>
+
 #include <VegetationPlugin/World/VegetationCompositeSplit.h>
 #include <VegetationPlugin/World/VegetationWorldModule.h>
 
@@ -104,10 +106,10 @@ plUInt32 plVegetationCompositeSplit::ComputeBandKey(const plVec3& vCamera, const
     fMaxDistanceSq = plMath::Max(fMaxDistanceSq, (vCorner - vCamera).GetLengthSquared());
   const float fMaxDistance = plMath::Sqrt(fMaxDistanceSq);
 
-  const Band switchBand = ClassifyBand(fMinDistance, fMaxDistance, thresholds.m_fSwitchDistance * m_fMinScale, thresholds.m_fSwitchDistance * m_fMaxScale, false);
+  const Band switchBand = ClassifyBand(fMinDistance, fMaxDistance, plFoliageSwitch::Reentry(thresholds.m_fSwitchDistance, thresholds.m_fHysteresis) * m_fMinScale, thresholds.m_fSwitchDistance * m_fMaxScale, false);
   const Band cullBand = ClassifyBand(fMinDistance, fMaxDistance, thresholds.m_fCullDistance, thresholds.m_fCullDistance, true);
   const Band shadowBand = ClassifyBand(fMinDistance, fMaxDistance, thresholds.m_fShadowCullDistance, thresholds.m_fShadowCullDistance, true);
-  const Band shadowPartsBand = ClassifyBand(fMinDistance, fMaxDistance, thresholds.m_fShadowPartsDistance * m_fMinScale, thresholds.m_fShadowPartsDistance * m_fMaxScale, false);
+  const Band shadowPartsBand = ClassifyBand(fMinDistance, fMaxDistance, plFoliageSwitch::Reentry(thresholds.m_fShadowPartsDistance, thresholds.m_fHysteresis) * m_fMinScale, thresholds.m_fShadowPartsDistance * m_fMaxScale, false);
 
   // The far bands are plain distances.
   const Band impostorNearBand = ClassifyBand(fMinDistance, fMaxDistance, thresholds.m_fImpostorNear, thresholds.m_fImpostorNear, false);
@@ -165,12 +167,20 @@ bool plVegetationCompositeSplit::Update(plArrayPtr<const plVegetationCellInstanc
   m_bEvaluatedPerTree = true;
 
   bool bChanged = bInputsChanged;
+  plVegetationCompositeThresholds reentry = thresholds;
+  reentry.m_fSwitchDistance = plFoliageSwitch::Reentry(thresholds.m_fSwitchDistance, thresholds.m_fHysteresis);
+  reentry.m_fShadowPartsDistance = plFoliageSwitch::Reentry(thresholds.m_fShadowPartsDistance, thresholds.m_fHysteresis);
   plUInt32 uiCounts[4] = {};
   for (plUInt32 i = 0; i < instances.GetCount(); ++i)
   {
     const plVegetationCellInstance& inst = instances[i];
-    const plUInt8 uiState = ClassifyTree(inst, (inst.m_vPosition - vCamera).GetLength(), thresholds);
-    bChanged |= uiState != m_States[i];
+    const float fDistance = (inst.m_vPosition - vCamera).GetLength();
+    const bool bUseHistory = !bInputsChanged && thresholds.m_fHysteresis > 0.0f;
+    const bool bHadParts = bUseHistory && (m_States[i] & plVegetationCompositeTreeState::MainMask) == plVegetationCompositeTreeState::Parts;
+    plUInt8 uiState = ClassifyTree(inst, fDistance, bUseHistory && !bHadParts ? reentry : thresholds);
+    if (bUseHistory && (m_States[i] & plVegetationCompositeTreeState::ShadowParts) == 0 && fDistance >= reentry.m_fShadowPartsDistance * inst.m_fScale)
+      uiState &= ~plVegetationCompositeTreeState::ShadowParts;
+    bChanged = bChanged || uiState != m_States[i];
     m_States[i] = uiState;
     ++uiCounts[uiState & plVegetationCompositeTreeState::MainMask];
   }

@@ -4,6 +4,7 @@
 #include <Foundation/Containers/HashTable.h>
 #include <Foundation/Containers/IdTable.h>
 #include <Foundation/Containers/Map.h>
+#include <Foundation/Threading/AtomicInteger.h>
 #include <Foundation/Types/UniquePtr.h>
 #include <RendererCore/Pipeline/Declarations.h>
 #include <RendererCore/Scene/SceneRegistry.h>
@@ -135,6 +136,11 @@ public:
   /// standalone palette (when promoted and posed), the blend between them and the tree's transform. uiTypeKey is the
   /// type's resource id hash.
   void FillTreeBones(plUInt64 uiTypeKey, const plVegetationCellInstance& tree, plFoliageInstanceBones& out_bones) const;
+  void RecordCompositeFill(plUInt64 uiBytes) const
+  {
+    m_iCompositeFills.Increment();
+    m_iCompositeInstanceBytes.Add(static_cast<plInt64>(uiBytes));
+  }
 
   /// \brief Touch sources registered this frame, consumed by the touch map.
   struct TouchSource
@@ -285,6 +291,8 @@ private:
 
   plUInt32 m_uiFoliageBonesDataIndex = 0xFFFFFFFF;
   plUInt32 m_uiStandaloneCompositeTrees = 0;
+  mutable plAtomicInteger32 m_iCompositeFills = 0;
+  mutable plAtomicInteger64 m_iCompositeInstanceBytes = 0;
   plUInt32 m_uiBlendingCompositeTrees = 0;
 
   plVegetationCompositeWindTiles m_WindTiles;

@@ -47,6 +47,8 @@ struct plVegetationCompositeThresholds
   float m_fImpostorFar = 0.0f;
   float m_fShadowImpostorDistance = 0.0f; ///< Shadows use the impostor beyond this. 0 = never.
 
+  float m_fHysteresis = 0.0f; ///< Fraction of the parts distance retained as a re-entry band.
+
   bool operator==(const plVegetationCompositeThresholds& other) const = default;
 };
 
