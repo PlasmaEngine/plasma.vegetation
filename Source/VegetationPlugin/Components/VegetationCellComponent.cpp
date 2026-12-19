@@ -7,6 +7,7 @@
 #include <RendererCore/Meshes/MeshResourceDescriptor.h>
 #include <RendererCore/Pipeline/RenderDataManager.h>
 #include <RendererCore/Pipeline/View.h>
+#include <RendererCore/Meshes/FoliageSwitch.h>
 #include <RendererCore/RenderWorld/RenderWorld.h>
 #include <RendererCore/Scene/SceneRegistry.h>
 #include <RendererCore/Wind/FoliageBonePool.h>
@@ -50,6 +51,8 @@ plCVarFloat cvar_VegetationRayTracingRange("Vegetation.RayTracing.Range", 128.0f
 // the type's impostor distance (times Vegetation.Impostor.DistanceScale). Every hand-off is a short screen dither.
 plCVarBool cvar_VegetationImpostorEnabled("Vegetation.Impostor.Enabled", false, plCVarFlags::Default,
   "Foliage composite trees with a baked impostor draw it beyond their type's impostor distance; off keeps the shell or the merged mesh out there");
+plCVarFloat cvar_VegetationImpostorDiameter("Vegetation.Impostor.DiameterPixels", 0.0f, plCVarFlags::Default,
+  "Optional screen diameter for a direct merged-tree to impostor switch. Zero keeps authored distances. Shell cells share one distance.");
 plCVarFloat cvar_VegetationImpostorDistanceScale("Vegetation.Impostor.DistanceScale", 1.0f, plCVarFlags::Default,
   "Scales every vegetation type's impostor distance (the hand-off to the impostors)");
 plCVarFloat cvar_VegetationImpostorFadeDistance("Vegetation.Impostor.FadeDistance", 10.0f, plCVarFlags::Default,
@@ -682,9 +685,12 @@ void plVegetationCellComponent::BuildCompositeBatches(const plVegetationCellGrou
     thresholds.m_fSwitchDistance = plVegetationCompositeInfo::ComputeSwitchDistance(info.m_fSwitchError, 1.0f, module.GetMainCameraViewportHeight(), module.GetMainCameraTanHalfFov(), GetCompositeSwitchErrorPixels());
     // A coarse switch error would keep a tree in parts far out (a 0.2 m error at 1 px is ~190 m), and parts multiply
     // the instance count by the placements per tree: cap it. The merged mesh keeps the detail out there.
-    if (cvar_VegetationCompositeMaxPartsDistance.GetValue() > 0.0f)
-      thresholds.m_fSwitchDistance = plMath::Min(thresholds.m_fSwitchDistance, cvar_VegetationCompositeMaxPartsDistance.GetValue());
-    thresholds.m_fShadowPartsDistance = plMath::Min(thresholds.m_fSwitchDistance, plMath::Max(cvar_VegetationCompositeShadowPartsDistance.GetValue(), 0.0f));
+    const auto limits = plFoliageSwitch::ForLayer(thresholds.m_fSwitchDistance, cvar_VegetationCompositeMaxPartsDistance.GetValue(), cvar_VegetationCompositeShadowPartsDistance.GetValue());
+    thresholds.m_fSwitchDistance = limits.m_fColour;
+    thresholds.m_fShadowPartsDistance = limits.m_fShadow;
+    static plCVar* s_pHysteresis = plCVar::FindCVarByName("Vegetation.Composite.Hysteresis");
+    if (s_pHysteresis != nullptr && s_pHysteresis->GetType() == plCVarType::Float)
+      thresholds.m_fHysteresis = static_cast<plCVarFloat*>(s_pHysteresis)->GetValue();
     thresholds.m_fCullDistance = render.m_fCullDistance * fDistanceScale;
     thresholds.m_fShadowCullDistance = render.m_bCastShadows ? plMath::Min(thresholds.m_fCullDistance, render.m_fShadowCullDistance * fDistanceScale) : -1.0f;
     thresholds.m_fDensity = plMath::Clamp(cvar_VegetationDensityScale.GetValue(), 0.0f, 1.0f);
@@ -719,6 +725,8 @@ void plVegetationCellComponent::BuildCompositeBatches(const plVegetationCellGrou
     {
       const float fFade = plMath::Max(cvar_VegetationImpostorFadeDistance.GetValue(), 0.0f);
       float fDistance = ref_state.m_bShell ? m_Shell.m_fImpostorDistance : type.GetImpostorDistance() * plMath::Max(cvar_VegetationImpostorDistanceScale.GetValue(), 0.0f);
+      if (!ref_state.m_bShell)
+        fDistance = plFoliageSwitch::Impostor(fDistance, type.GetBoundingRadius(), module.GetMainCameraViewportHeight(), fTanHalfFov, cvar_VegetationImpostorDiameter.GetValue());
       fDistance = plMath::Max(fDistance, plMath::Max(thresholds.m_fSwitchDistance, thresholds.m_fCellFar) + fFade * 0.5f + 1.0f);
 
       if (ref_state.m_bShell)
@@ -756,6 +764,10 @@ void plVegetationCellComponent::BuildCompositeBatches(const plVegetationCellGrou
   if (set.m_bDirty)
   {
     FillCompositeSet(group, set, ref_state, type, info, pImpostor != nullptr, bShadow, msg);
+    plUInt64 uiRecords = static_cast<plUInt64>(set.m_Merged.m_uiCount) + set.m_Impostor.m_uiCount;
+    for (const auto& part : set.m_Parts)
+      uiRecords += part.m_uiCount;
+    module.RecordCompositeFill(uiRecords * sizeof(plPerInstanceData));
     bBonesStale = true;
   }
 
@@ -795,12 +807,16 @@ void plVegetationCellComponent::FillCompositeSet(const plVegetationCellGroup& gr
   partRadius.SetCount(uiPartCount);
   partPlacements.SetCount(uiPartCount);
   bool bPartsReady = true;
+  bool bLoading = false;
   for (plUInt32 p = 0; p < uiPartCount; ++p)
   {
     partRadius[p] = 0.0f;
     partPlacements[p] = 0;
     if (!info.m_PartMeshes[p].IsValid())
+    {
+      bPartsReady = false;
       continue;
+    }
 
     plResourceLock<plMeshResource> pPart(info.m_PartMeshes[p], plResourceAcquireMode::AllowLoadingFallback_NeverFail);
     if (pPart.GetAcquireResult() == plResourceAcquireResult::Final)
@@ -808,9 +824,10 @@ void plVegetationCellComponent::FillCompositeSet(const plVegetationCellGroup& gr
       const plBoundingBoxSphere& bounds = pPart->GetBounds();
       partRadius[p] = bounds.IsValid() ? bounds.m_vCenter.GetLength() + bounds.m_fSphereRadius : 0.0f;
     }
-    else if (pPart.GetAcquireResult() == plResourceAcquireResult::LoadingFallback)
+    else
     {
       bPartsReady = false;
+      bLoading |= pPart.GetAcquireResult() == plResourceAcquireResult::LoadingFallback;
     }
   }
   for (const plFoliageCompositeInstance& placement : info.m_Instances)
@@ -819,7 +836,7 @@ void plVegetationCellComponent::FillCompositeSet(const plVegetationCellGroup& gr
       ++partPlacements[placement.m_uiPart];
   }
 
-  if (!bPartsReady)
+  if (bLoading)
     ref_set.m_bDirty = true;
 
   // What a tree draws in this set: shadows keep parts only for the trees near enough (ShadowParts) and switch to the
@@ -915,7 +932,24 @@ void plVegetationCellComponent::FillCompositeSet(const plVegetationCellGroup& gr
   plHybridArray<plArrayPtr<plPerInstanceData>, 8> partData;
   partData.SetCount(uiPartCount);
   for (plUInt32 p = 0; p < uiPartCount; ++p)
-    partData[p] = Allocate(ref_set.m_Parts[p], info.m_PartMeshes[p].IsValid() ? uiPartTrees * partPlacements[p] : 0);
+  {
+    const plUInt64 uiCount = static_cast<plUInt64>(uiPartTrees) * partPlacements[p];
+    if (uiCount > plMath::MaxValue<plUInt32>())
+    {
+      bPartsReady = false;
+      break;
+    }
+    partData[p] = Allocate(ref_set.m_Parts[p], static_cast<plUInt32>(uiCount));
+    if (partData[p].GetCount() < uiCount)
+    {
+      bPartsReady = false;
+      ref_set.m_bDirty = true;
+      break;
+    }
+  }
+  // A partially allocated tree must not draw just the branches that happened to fit.
+  if (!bPartsReady)
+    uiMergedTrees += uiPartTrees;
   plArrayPtr<plPerInstanceData> mergedData = Allocate(ref_set.m_Merged, uiMergedTrees);
   plArrayPtr<plPerInstanceData> impostorData = Allocate(ref_set.m_Impostor, uiImpostorTrees);
   plUInt32 uiImpostorCursor = 0;
@@ -1494,7 +1528,9 @@ bool plVegetationCellComponent::BuildMergedCell(const plVegetationCellGroup& gro
     fFarthestSq = plMath::Max(fFarthestSq, (vCorner - vCamera).GetLengthSquared());
 
   const float fFade = plMath::Max(cvar_VegetationImpostorFadeDistance.GetValue(), 0.0f);
-  const float fImpostorDistance = m_Shell.m_bReady ? m_Shell.m_fImpostorDistance : type.GetImpostorDistance() * plMath::Max(cvar_VegetationImpostorDistanceScale.GetValue(), 0.0f);
+  const float fImpostorDistance = m_Shell.m_bReady ? m_Shell.m_fImpostorDistance :
+    plFoliageSwitch::Impostor(type.GetImpostorDistance() * plMath::Max(cvar_VegetationImpostorDistanceScale.GetValue(), 0.0f), type.GetBoundingRadius(),
+      pModule->GetMainCameraViewportHeight(), pModule->GetMainCameraTanHalfFov(), cvar_VegetationImpostorDiameter.GetValue());
   const float fHandOff = fImpostorDistance + fFade;
   if (fNearest < fHandOff + 8.0f || plMath::Sqrt(fFarthestSq) > render.m_fCullDistance * fDistanceScale)
     return false;

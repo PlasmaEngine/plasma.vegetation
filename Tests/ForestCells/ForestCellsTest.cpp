@@ -1,5 +1,6 @@
 #include <Foundation/Basics.h>
 #include <RendererCore/Meshes/FoliageSkeleton.h>
+#include <RendererCore/Meshes/FoliageSwitch.h>
 #include <TestFramework/Framework/TestFramework.h>
 #include <TestFramework/Utilities/TestSetup.h>
 #include <VegetationPlugin/Resources/VegetationTypeResource.h>
@@ -214,6 +215,35 @@ PL_CREATE_SIMPLE_TEST(ForestCells, SplitOnlyChangesWhenATreeCrosses)
     for (plUInt32 i = 0; i < trees.GetCount(); ++i)
       PL_TEST_INT(fresh.GetStates()[i], plVegetationCompositeSplit::ClassifyTree(trees[i], (trees[i].m_vPosition - vCamera).GetLength(), t));
   }
+}
+
+PL_CREATE_SIMPLE_TEST(ForestCells, SwitchHysteresis)
+{
+  PL_TEST_FLOAT(plFoliageSwitch::Impostor(200, 2, 1080, 1, 24), 90, 0.001f);
+  PL_TEST_FLOAT(plFoliageSwitch::Impostor(200, 8, 1080, 1, 24), 200, 0.001f);
+  PL_TEST_FLOAT(plFoliageSwitch::Impostor(200, 2, 1080, 1, 0), 200, 0.001f);
+  const auto limits = plFoliageSwitch::ForLayer(plFoliageSwitch::Project(0.2f, 1.0f, 1080, 0.57735f, 1), 60, 20);
+  PL_TEST_FLOAT(limits.m_fColour, 60, 0.001f);
+  PL_TEST_FLOAT(limits.m_fShadow, 20, 0.001f);
+  auto t = MakeThresholds();
+  t.m_fShadowPartsDistance = 20;
+  t.m_fHysteresis = 0.1f;
+  plVegetationCompositeSplit split;
+  const plVegetationCellInstance trees[] = {MakeTree(plVec3::MakeZero())};
+  auto move = [&](float x) { return split.Update(trees, plVec3(x, 0, 0), t); };
+  PL_TEST_BOOL(move(49));
+  PL_TEST_BOOL(move(50));
+  PL_TEST_BOOL(!move(49));
+  PL_TEST_BOOL(!move(45));
+  PL_TEST_BOOL(move(44));
+  PL_TEST_BOOL(!move(19));
+  PL_TEST_BOOL(move(17));
+  PL_TEST_BOOL(!move(19));
+  PL_TEST_BOOL(move(20));
+  PL_TEST_BOOL(!move(19));
+  t.m_fHysteresis = 0;
+  PL_TEST_BOOL(move(19));
+  PL_TEST_BOOL((split.GetStates()[0] & plVegetationCompositeTreeState::ShadowParts) != 0);
 }
 
 PL_CREATE_SIMPLE_TEST(ForestCells, SwitchDistance)
