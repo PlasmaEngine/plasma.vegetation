@@ -20,6 +20,7 @@
 #include <RendererFoundation/Resources/Buffer.h>
 #include <VegetationPlugin/Grass/GrassCoverageData.h>
 #include <VegetationPlugin/Grass/GrassGpuManager.h>
+#include <VegetationPlugin/Grass/GrassResidencyPolicy.h>
 
 #include <Shaders/Vegetation/Grass/GrassConstants.h>
 #include <Shaders/Vegetation/Grass/GrassGpuData.h>
@@ -37,7 +38,8 @@ PL_RENDERERCORE_DLL extern plCVarInt cvar_RenderingShadowsQuality;
 namespace
 {
   constexpr plUInt32 s_uiGrassInvalid = 0xFFFFFFFFu;
-  constexpr plUInt32 s_uiGrassMaxPages = 65535; // a dispatch covers one page per thread group row
+  constexpr plUInt32 s_uiGrassMaxPages = plGrassResidency::BufferCapacity(GRASS_PAGE_SIZE * sizeof(plGrassStrandStatic));
+  static_assert(s_uiGrassMaxPages <= 65535, "A dispatch covers one page per thread group row");
   constexpr float s_fGrassStepTime = 1.0f / 60.0f;
 
   struct GrassRange
@@ -98,6 +100,7 @@ struct plGrassGpuManager::Data
   {
     plUInt32 m_uiGeneration = 1;
     bool m_bUsed = false;
+    bool m_bRegrowRequested = false;
     plGrassSettings m_Settings;
     float m_fTextureAspect = 1.0f;
     plTransform m_Transform = plTransform::MakeIdentity();
@@ -162,6 +165,8 @@ struct plGrassGpuManager::Data
     plUInt32 m_uiGpuUploadUints = 0;
 
     plGrassRenderSnapshot m_Snapshot;
+    const plGrassResidency::Recording* m_pRecording = nullptr; // Owned by this frame's work until the next BeginRender.
+    bool m_bAllocationBlocked = false;
     plUInt32 m_uiResidentStrands = 0;
     plUInt32 m_uiSimulatedStrands = 0;
     plUInt32 m_uiUsedPages = 0;
@@ -175,6 +180,8 @@ struct plGrassGpuManager::Data
   /// BeginRender; the previous frame's recording has joined by then (plRenderWorld::EndFrame finishes it).
   struct FrameWork
   {
+    mutable plGrassResidency::Recording m_Recording;
+    mutable std::atomic<bool> m_bSimulationRecorded{false};
     plUInt32 m_uiWorldIndex = 0;
     plGALBufferHandle m_hStatic;
     plGALBufferHandle m_hState;
@@ -311,7 +318,8 @@ struct plGrassGpuManager::Data
 
   static bool AllocateStateUnits(World& world, plUInt32 uiUnits, plUInt32& out_uiFirst)
   {
-    const plUInt32 uiMaxUnits = GrassMaxPages() * GRASS_MAX_SEGMENTS;
+    const plUInt32 uiMaxUnits = plMath::Min(GrassMaxPages() * GRASS_MAX_SEGMENTS,
+      plGrassResidency::BufferCapacity(GRASS_PAGE_SIZE * GRASS_STATE_SEGMENT_BYTES));
 
     for (int iPass = 0; iPass < 2; ++iPass)
     {
@@ -341,6 +349,10 @@ struct plGrassGpuManager::Data
 
   static bool AcquirePage(World& world, plUInt32 uiSlot, plUInt32& out_uiPage)
   {
+    // Lowering the cap must also constrain pages already allocated but currently free.
+    if (world.m_Pages.GetCount() - world.m_FreePages.GetCount() >= GrassMaxPages())
+      return false;
+
     if (world.m_FreePages.IsEmpty())
     {
       const plUInt32 uiOld = world.m_Pages.GetCount();
@@ -439,6 +451,11 @@ struct plGrassGpuManager::Data
         uiTailFree = source.m_FreeRanges.PeekBack().m_uiCount;
 
       const plUInt32 uiNeededPages = (uiCount - uiTailFree + GRASS_PAGE_SIZE - 1) / GRASS_PAGE_SIZE;
+      const plUInt32 uiUsed = world.m_Pages.GetCount() - world.m_FreePages.GetCount();
+      const plUInt32 uiBudget = GrassMaxPages();
+      if (uiUsed >= uiBudget || uiNeededPages > uiBudget - uiUsed)
+        return false;
+
       for (plUInt32 p = 0; p < uiNeededPages; ++p)
       {
         plUInt32 uiPage = 0;
@@ -527,6 +544,49 @@ struct plGrassGpuManager::Data
     world.m_Snapshot = plGrassRenderSnapshot();
   }
 
+  static void RecycleSlots(World& world, plUInt64 uiFrame)
+  {
+    for (plUInt32 i = world.m_PendingSlots.GetCount(); i > 0; --i)
+    {
+      if (plGrassResidency::CanRecycle(uiFrame, world.m_PendingSlots[i - 1].m_uiFrame))
+      {
+        world.m_FreeSlots.PushBack(world.m_PendingSlots[i - 1].m_uiSlot);
+        world.m_PendingSlots.RemoveAtAndSwap(i - 1);
+      }
+    }
+  }
+
+  void ResetGrowth(World& world)
+  {
+    // All CPU page mappings and GPU buffers retire as one unit. Keep source handles and settings so paused
+    // documents can request a fresh upload from the current layer or mesh when they resume.
+    for (Source& source : world.m_Sources)
+    {
+      if (!source.m_bUsed)
+        continue;
+      source.m_bRegrowRequested = true;
+      source.m_bHasLastTransform = false;
+      source.m_Pages.Clear();
+      source.m_FreeRanges.Clear();
+      source.m_Tiles.Clear();
+      source.m_Roots = GrassChunk();
+      source.m_bHasRoots = false;
+    }
+
+    world.m_Pages.Clear();
+    world.m_FreePages.Clear();
+    world.m_StateUnits.Clear();
+    world.m_Commands.Clear();
+    world.m_Upload.Clear();
+    world.m_uiUsedPages = world.m_uiResidentStrands = world.m_uiSimulatedStrands = 0;
+    world.m_uiThinnedChunks = world.m_uiUploadBytes = 0;
+    world.m_fAccumulatedTime = 0.0f;
+    world.m_bAllocationBlocked = false;
+    world.m_bLoggedFull = false;
+    world.m_pRecording = nullptr;
+    DestroyGpuResources(world);
+  }
+
   void ProcessWorld(plUInt32 uiWorldIndex, World& world);
   void DeclareWorldPasses(plRenderGraph& ref_graph, FrameWork& work);
   static void ExecuteUpload(const plRenderGraphContext& ctx, const FrameWork& work);
@@ -540,6 +600,9 @@ namespace
 {
   plGALBufferHandle GrassCreateBuffer(plUInt32 uiStructSize, plUInt32 uiElements, bool bUav, bool bRaw, const char* szName)
   {
+    if (uiStructSize == 0 || uiElements > plGrassResidency::BufferCapacity(uiStructSize))
+      return plGALBufferHandle();
+
     plGALBufferCreationDescription desc;
     desc.m_uiStructSize = bRaw ? 0 : uiStructSize;
     desc.m_uiTotalSize = plMath::Max(uiStructSize * uiElements, 16u);
@@ -553,29 +616,6 @@ namespace
     if (const plGALBuffer* pBuffer = pDevice->GetBuffer(hBuffer))
       pBuffer->SetDebugName(szName);
     return hBuffer;
-  }
-
-  // Replaces a pool buffer with a larger one. The old buffer is destroyed through the device, which keeps it alive until
-  // its end of frame, so this frame's upload pass can still copy the old content (out_hOld, out_uiCopyBytes) into the
-  // replacement. The new tail stays undefined until written.
-  void GrassGrowPoolBuffer(plGALBufferHandle& inout_hBuffer, plUInt32 uiOldBytes, plGALBufferHandle hNew, plGALBufferHandle& out_hOld, plUInt32& out_uiCopyBytes)
-  {
-    plGALDevice* pDevice = plGALDevice::GetDefaultDevice();
-    out_hOld.Invalidate();
-    out_uiCopyBytes = 0;
-
-    if (!inout_hBuffer.IsInvalidated())
-    {
-      if (uiOldBytes > 0 && pDevice->GetBuffer(hNew) != nullptr)
-      {
-        out_hOld = inout_hBuffer;
-        out_uiCopyBytes = uiOldBytes;
-      }
-
-      plGALBufferHandle hDestroy = inout_hBuffer;
-      pDevice->DestroyBuffer(hDestroy);
-    }
-    inout_hBuffer = hNew;
   }
 
   // Orders the commands into waves: a command whose strand range overlaps an earlier command's runs in a later wave, so
@@ -668,16 +708,6 @@ void plGrassGpuManager::Data::ProcessWorld(plUInt32 uiWorldIndex, World& world)
   plGALDevice* pDevice = plGALDevice::GetDefaultDevice();
   const plUInt64 uiFrame = plRenderWorld::GetFrameCounter();
 
-  // Recycle source slots once no frame in flight can still reference them.
-  for (plUInt32 i = world.m_PendingSlots.GetCount(); i > 0; --i)
-  {
-    if (uiFrame >= world.m_PendingSlots[i - 1].m_uiFrame + 4)
-    {
-      world.m_FreeSlots.PushBack(world.m_PendingSlots[i - 1].m_uiSlot);
-      world.m_PendingSlots.RemoveAtAndSwap(i - 1);
-    }
-  }
-
   const plUInt32 uiPageCount = world.m_Pages.GetCount();
   const plUInt32 uiSourceCount = world.m_Sources.GetCount();
 
@@ -686,6 +716,7 @@ void plGrassGpuManager::Data::ProcessWorld(plUInt32 uiWorldIndex, World& world)
     world.m_Commands.Clear();
     world.m_Upload.Clear();
     world.m_Snapshot = plGrassRenderSnapshot();
+    world.m_bAllocationBlocked = false;
     world.m_uiResidentStrands = 0;
     world.m_uiSimulatedStrands = 0;
     world.m_uiUsedPages = 0;
@@ -862,6 +893,14 @@ void plGrassGpuManager::Data::ProcessWorld(plUInt32 uiWorldIndex, World& world)
       bSimulated = worldBounds.GetDistanceTo(world.m_vMainCamera) < source.m_Settings.m_fSimulationDistance;
     }
 
+    // Replacing a mesh source can change its strand subdivision in place.
+    if (page.m_uiStateUnitCount > 0 && page.m_uiStateUnitCount != GrassSegments(source.m_Settings))
+    {
+      for (plUInt32 u = 0; u < page.m_uiStateUnitCount; ++u)
+        world.m_StateUnits[page.m_uiStateUnit + u] = false;
+      page.m_uiStateUnitCount = 0;
+      page.m_bNeedsWake = true;
+    }
     if (bSimulated && page.m_uiStateUnitCount == 0)
     {
       const plUInt32 uiSegments = GrassSegments(source.m_Settings);
@@ -909,54 +948,62 @@ void plGrassGpuManager::Data::ProcessWorld(plUInt32 uiWorldIndex, World& world)
   plUniquePtr<FrameWork> pWork = PL_DEFAULT_NEW(FrameWork);
   FrameWork& work = *pWork;
 
-  if (world.m_uiGpuPages != uiPageCount || world.m_hStatic.IsInvalidated())
-  {
-    const plUInt32 uiOldBytes = world.m_uiGpuPages * GRASS_PAGE_SIZE * sizeof(plGrassStrandStatic);
-    GrassGrowPoolBuffer(world.m_hStatic, plMath::Min(uiOldBytes, uiPageCount * GRASS_PAGE_SIZE * (plUInt32)sizeof(plGrassStrandStatic)),
-      GrassCreateBuffer(sizeof(plGrassStrandStatic), uiPageCount * GRASS_PAGE_SIZE, true, false, "Grass - Strand Static"), work.m_hOldStatic, work.m_uiOldStaticBytes);
+  const bool bPages = world.m_uiGpuPages != uiPageCount || world.m_hStatic.IsInvalidated();
+  const bool bState = world.m_uiGpuStateUnits != uiStateUnits || world.m_hState.IsInvalidated();
+  const bool bSources = world.m_uiGpuSources < uiSourceCount || world.m_hSources.IsInvalidated();
+  const bool bAtlas = world.m_uiGpuAtlas < plMath::Max(atlas.GetCount(), 1u) || world.m_hAtlas.IsInvalidated();
+  const bool bUpload = world.m_uiGpuUploadUints < world.m_Upload.GetCount() || world.m_hUpload.IsInvalidated();
+  const plUInt32 uiUnitBytes = GRASS_PAGE_SIZE * GRASS_STATE_SEGMENT_BYTES;
+  const plUInt32 uiSources = plMath::Max(uiSourceCount, 8u);
+  const plUInt32 uiAtlas = plMath::Max(atlas.GetCount(), 16u);
+  const plUInt32 uiUpload = plMath::Max(world.m_Upload.GetCount(), 1024u);
 
-    for (plGALBufferHandle* pHandle : {&world.m_hPages, &world.m_hResident, &world.m_hActive})
+  plGrassResidency::BufferBatch<plGALDevice, plGALBufferHandle> batch(*pDevice);
+  if ((bPages && (!batch.Stage(world.m_hStatic, GrassCreateBuffer(sizeof(plGrassStrandStatic), uiPageCount * GRASS_PAGE_SIZE, true, false, "Grass - Strand Static")) ||
+                   !batch.Stage(world.m_hPages, GrassCreateBuffer(sizeof(plGrassPageGpu), uiPageCount, false, false, "Grass - Pages")) ||
+                   !batch.Stage(world.m_hResident, GrassCreateBuffer(sizeof(plUInt32), uiPageCount, false, false, "Grass - Resident Pages")) ||
+                   !batch.Stage(world.m_hActive, GrassCreateBuffer(sizeof(plUInt32), uiPageCount, false, false, "Grass - Active Pages")))) ||
+      (bState && !batch.Stage(world.m_hState, GrassCreateBuffer(uiUnitBytes, plMath::Max(uiStateUnits, 1u), true, true, "Grass - Strand State"))) ||
+      (bSources && !batch.Stage(world.m_hSources, GrassCreateBuffer(sizeof(plGrassSourceGpu), uiSources, false, false, "Grass - Sources"))) ||
+      (bAtlas && !batch.Stage(world.m_hAtlas, GrassCreateBuffer(sizeof(plGrassAtlasGpu), uiAtlas, false, false, "Grass - Atlas"))) ||
+      (bUpload && !batch.Stage(world.m_hUpload, GrassCreateBuffer(sizeof(plUInt32), uiUpload, false, true, "Grass - Upload"))))
+  {
+    // Preserve the pending upload and the complete old buffer set. Refuse new growth until this batch succeeds.
+    world.m_bAllocationBlocked = true;
+    world.m_Snapshot = {};
+    world.m_uiResidentStrands = world.m_uiSimulatedStrands = world.m_uiUploadBytes = 0;
+    for (Page& page : world.m_Pages)
+      page.m_bNeedsWake = true;
+    return;
+  }
+
+  if (bPages)
+  {
+    if (!world.m_hStatic.IsInvalidated() && world.m_uiGpuPages > 0)
     {
-      if (!pHandle->IsInvalidated())
-        pDevice->DestroyBuffer(*pHandle);
+      work.m_hOldStatic = world.m_hStatic;
+      work.m_uiOldStaticBytes = plMath::Min(world.m_uiGpuPages, uiPageCount) * GRASS_PAGE_SIZE * sizeof(plGrassStrandStatic);
     }
-    world.m_hPages = GrassCreateBuffer(sizeof(plGrassPageGpu), uiPageCount, false, false, "Grass - Pages");
-    world.m_hResident = GrassCreateBuffer(sizeof(plUInt32), uiPageCount, false, false, "Grass - Resident Pages");
-    world.m_hActive = GrassCreateBuffer(sizeof(plUInt32), uiPageCount, false, false, "Grass - Active Pages");
     world.m_uiGpuPages = uiPageCount;
   }
-
-  if (world.m_uiGpuStateUnits != uiStateUnits || world.m_hState.IsInvalidated())
+  if (bState)
   {
-    const plUInt32 uiUnitBytes = GRASS_PAGE_SIZE * GRASS_STATE_SEGMENT_BYTES;
     const plUInt32 uiOldBytes = plMath::Min(world.m_uiGpuStateUnits, uiStateUnits) * uiUnitBytes;
-    GrassGrowPoolBuffer(world.m_hState, uiOldBytes, GrassCreateBuffer(uiUnitBytes, plMath::Max(uiStateUnits, 1u), true, true, "Grass - Strand State"), work.m_hOldState, work.m_uiOldStateBytes);
+    if (!world.m_hState.IsInvalidated() && uiOldBytes > 0)
+    {
+      work.m_hOldState = world.m_hState;
+      work.m_uiOldStateBytes = uiOldBytes;
+    }
     world.m_uiGpuStateUnits = uiStateUnits;
   }
-
-  if (world.m_uiGpuSources < uiSourceCount || world.m_hSources.IsInvalidated())
-  {
-    if (!world.m_hSources.IsInvalidated())
-      pDevice->DestroyBuffer(world.m_hSources);
-    world.m_uiGpuSources = plMath::Max(uiSourceCount, 8u);
-    world.m_hSources = GrassCreateBuffer(sizeof(plGrassSourceGpu), world.m_uiGpuSources, false, false, "Grass - Sources");
-  }
-
-  if (world.m_uiGpuAtlas < plMath::Max(atlas.GetCount(), 1u) || world.m_hAtlas.IsInvalidated())
-  {
-    if (!world.m_hAtlas.IsInvalidated())
-      pDevice->DestroyBuffer(world.m_hAtlas);
-    world.m_uiGpuAtlas = plMath::Max(atlas.GetCount(), 16u);
-    world.m_hAtlas = GrassCreateBuffer(sizeof(plGrassAtlasGpu), world.m_uiGpuAtlas, false, false, "Grass - Atlas");
-  }
-
-  if (world.m_uiGpuUploadUints < world.m_Upload.GetCount() || world.m_hUpload.IsInvalidated())
-  {
-    if (!world.m_hUpload.IsInvalidated())
-      pDevice->DestroyBuffer(world.m_hUpload);
-    world.m_uiGpuUploadUints = plMath::Max(world.m_Upload.GetCount(), 1024u);
-    world.m_hUpload = GrassCreateBuffer(sizeof(plUInt32), world.m_uiGpuUploadUints, false, true, "Grass - Upload");
-  }
+  if (bSources)
+    world.m_uiGpuSources = uiSources;
+  if (bAtlas)
+    world.m_uiGpuAtlas = uiAtlas;
+  if (bUpload)
+    world.m_uiGpuUploadUints = uiUpload;
+  batch.Commit();
+  world.m_bAllocationBlocked = false;
 
   work.m_uiWorldIndex = uiWorldIndex;
   work.m_hStatic = world.m_hStatic;
@@ -980,6 +1027,9 @@ void plGrassGpuManager::Data::ProcessWorld(plUInt32 uiWorldIndex, World& world)
   work.m_Upload = std::move(world.m_Upload);
   work.m_Commands = std::move(world.m_Commands);
   GrassSortIntoWaves(work.m_Commands, work.m_uiPoolStrands, work.m_WaveStarts);
+  // Wave starts includes the trailing command count, so its size counts the upload plus every wave.
+  work.m_Recording.m_uiExpected = work.m_WaveStarts.GetCount();
+  world.m_pRecording = &work.m_Recording;
   m_FrameWork.PushBack(std::move(pWork));
 
   world.m_Commands.Clear();
@@ -1086,6 +1136,8 @@ void plGrassGpuManager::Data::ExecuteUpload(const plRenderGraphContext& ctx, con
     pEncoder->UpdateBuffer(work.m_hActive, 0, work.m_Active.GetByteArrayPtr(), plGALUpdateMode::AheadOfTime);
   if (!work.m_Upload.IsEmpty())
     pEncoder->UpdateBuffer(work.m_hUpload, 0, work.m_Upload.GetByteArrayPtr(), plGALUpdateMode::AheadOfTime);
+
+  work.m_Recording.Finish(true);
 }
 
 void plGrassGpuManager::Data::ExecuteGenerate(const plRenderGraphContext& ctx, const FrameWork& work, plUInt32 uiWave)
@@ -1128,8 +1180,13 @@ void plGrassGpuManager::Data::ExecuteGenerate(const plRenderGraphContext& ctx, c
     bindGroup.BindBuffer("GrassUpload", work.m_hUpload);
     pRenderContext->SetPushConstants("plGrassGenerateConstants", constants);
     pRenderContext->BindShader(s_pData->m_hGenerateShader);
-    pRenderContext->Dispatch((constants.GenCount + GRASS_THREAD_GROUP_SIZE - 1) / GRASS_THREAD_GROUP_SIZE, 1, 1).IgnoreResult();
+    if (pRenderContext->Dispatch((constants.GenCount + GRASS_THREAD_GROUP_SIZE - 1) / GRASS_THREAD_GROUP_SIZE, 1, 1).Failed())
+    {
+      work.m_Recording.Finish(false);
+      return;
+    }
   }
+  work.m_Recording.Finish(true);
 }
 
 void plGrassGpuManager::Data::ExecuteSimulate(const plRenderGraphContext& ctx, const FrameWork& work)
@@ -1162,7 +1219,7 @@ void plGrassGpuManager::Data::ExecuteSimulate(const plRenderGraphContext& ctx, c
   bindGroup.BindBuffer("GrassActivePages", work.m_hActive);
   pRenderContext->SetPushConstants("plGrassSimulateConstants", constants);
   pRenderContext->BindShader(s_pData->m_hSimulateShader);
-  pRenderContext->Dispatch(GRASS_GROUPS_PER_PAGE, work.m_Active.GetCount(), 1).IgnoreResult();
+  work.m_bSimulationRecorded = pRenderContext->Dispatch(GRASS_GROUPS_PER_PAGE, work.m_Active.GetCount(), 1).Succeeded();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1175,6 +1232,30 @@ plGrassAOMode plGrassGpuManager::GetAOMode()
 bool plGrassGpuManager::IsEnabled()
 {
   return cvar_VegetationGrassEnable;
+}
+
+bool plGrassGpuManager::CanQueueGrowth(plUInt32 uiWorldIndex)
+{
+  if (s_pData == nullptr || !IsEnabled())
+    return false;
+
+  PL_LOCK(s_pData->m_Mutex);
+  const Data::World* pWorld = s_pData->FindWorld(uiWorldIndex);
+  return pWorld == nullptr || !pWorld->m_bAllocationBlocked;
+}
+
+bool plGrassGpuManager::ConsumeRegrowRequest(plUInt32 uiWorldIndex, plGrassSourceHandle hSource)
+{
+  if (s_pData == nullptr || hSource.IsInvalidated())
+    return false;
+
+  PL_LOCK(s_pData->m_Mutex);
+  Data::World* pWorld = s_pData->FindWorld(uiWorldIndex);
+  Data::Source* pSource = pWorld ? Data::FindSource(*pWorld, hSource) : nullptr;
+  if (pSource == nullptr || !pSource->m_bRegrowRequested)
+    return false;
+  pSource->m_bRegrowRequested = false;
+  return true;
 }
 
 bool plGrassGpuManager::AreShadowsEnabled()
@@ -1342,6 +1423,9 @@ plResult plGrassGpuManager::UploadCoverageTile(plUInt32 uiWorldIndex, plGrassSou
   if (pSource == nullptr)
     return PL_FAILURE;
 
+  if (!IsEnabled() || pWorld->m_bAllocationBlocked || !plGrassResidency::CanAppendUpload(pWorld->m_Upload.GetCount(), 1, GRASS_TILE_PAYLOAD_UINTS))
+    return PL_FAILURE;
+
   // A regrown tile keeps the density it was thinned to.
   const plUInt32 uiKey = plGrassCoverageTile::MakeKey(tile.m_iX, tile.m_iY);
   const GrassChunk* pOldChunk = pSource->m_Tiles.GetValue(uiKey);
@@ -1500,6 +1584,12 @@ void plGrassGpuManager::ClearSource(plUInt32 uiWorldIndex, plGrassSourceHandle h
 
 plResult plGrassGpuManager::UploadRoots(plUInt32 uiWorldIndex, plGrassSourceHandle hSource, plArrayPtr<const plGrassStrandStatic> roots, const plBoundingBox& localBounds)
 {
+  return ReplaceSurfaceRoots(uiWorldIndex, hSource, roots, localBounds, nullptr, 1.0f);
+}
+
+plResult plGrassGpuManager::ReplaceSurfaceRoots(plUInt32 uiWorldIndex, plGrassSourceHandle hSource, plArrayPtr<const plGrassStrandStatic> roots,
+  const plBoundingBox& localBounds, const plGrassSettings* pSettings, float fTextureAspect)
+{
   if (s_pData == nullptr)
     return PL_FAILURE;
 
@@ -1510,27 +1600,64 @@ plResult plGrassGpuManager::UploadRoots(plUInt32 uiWorldIndex, plGrassSourceHand
   if (pSource == nullptr)
     return PL_FAILURE;
 
-  if (pSource->m_bHasRoots)
+  const GrassRange old = pSource->m_bHasRoots ? pSource->m_Roots.m_Range : GrassRange();
+  if (roots.IsEmpty())
   {
-    const GrassRange oldRange = pSource->m_Roots.m_Range;
     pSource->m_Roots = GrassChunk();
     pSource->m_bHasRoots = false;
-    Data::FreeRange(*pWorld, *pSource, oldRange);
+    Data::FreeRange(*pWorld, *pSource, old);
+    return PL_SUCCESS;
   }
 
-  if (roots.IsEmpty())
-    return PL_SUCCESS;
+  if (!IsEnabled() || pWorld->m_bAllocationBlocked || !plGrassResidency::CanAppendUpload(pWorld->m_Upload.GetCount(), roots.GetCount(), 8))
+    return PL_FAILURE;
 
   GrassChunk chunk;
-  if (!Data::AllocateRange(*pWorld, uiSlot, roots.GetCount(), chunk.m_Range))
+  const plUInt32 uiCount = roots.GetCount();
+  if (uiCount <= old.m_uiCount)
   {
-    if (!pWorld->m_bLoggedFull)
-    {
-      pWorld->m_bLoggedFull = true;
-      plLog::Warning("Grass pool of world {} is full (Vegetation.Grass.MaxStrands = {}); {} surface strands are not grown.", uiWorldIndex, cvar_VegetationGrassMaxStrands.GetValue(), roots.GetCount());
-    }
-    return PL_FAILURE;
+    chunk.m_Range = GrassRange{old.m_uiFirst, uiCount};
+    Data::FreeRange(*pWorld, *pSource, GrassRange{old.m_uiFirst + uiCount, old.m_uiCount - uiCount});
   }
+  else
+  {
+    // A pure mesh source owns the prefix of its pages. Reserve only its growth before committing.
+    // Mixed sources need a new contiguous range, with the previous one held until admission succeeds.
+    const bool bExtend = old.m_uiCount > 0 && old.m_uiFirst == 0 && pSource->m_Tiles.IsEmpty();
+    GrassRange acquired;
+    if (!Data::AllocateRange(*pWorld, uiSlot, bExtend ? uiCount - old.m_uiCount : uiCount, acquired))
+    {
+      if (!pWorld->m_bLoggedFull)
+      {
+        pWorld->m_bLoggedFull = true;
+        plLog::Warning("Grass pool of world {} is full (Vegetation.Grass.MaxStrands = {}). Deferring {} surface strands.",
+          uiWorldIndex, cvar_VegetationGrassMaxStrands.GetValue(), uiCount);
+      }
+      return PL_FAILURE;
+    }
+    if (bExtend)
+    {
+      if (acquired.m_uiFirst != old.m_uiCount)
+      {
+        Data::FreeRange(*pWorld, *pSource, acquired);
+        return PL_FAILURE;
+      }
+      chunk.m_Range = GrassRange{0, uiCount};
+    }
+    else
+    {
+      chunk.m_Range = acquired;
+      Data::FreeRange(*pWorld, *pSource, old);
+    }
+  }
+
+  if (pSettings != nullptr)
+  {
+    pSource->m_Settings = *pSettings;
+    pSource->m_Settings.Sanitize();
+    pSource->m_fTextureAspect = fTextureAspect;
+  }
+  pSource->m_bRegrowRequested = false;
   chunk.m_Bounds = localBounds;
 
   static_assert(sizeof(plGrassStrandStatic) == 8 * sizeof(plUInt32));
@@ -1616,13 +1743,24 @@ void plGrassGpuManager::SubmitWorldFrame(plUInt32 uiWorldIndex, const plVec3& vM
 
 bool plGrassGpuManager::GetRenderSnapshot(plUInt32 uiWorldIndex, plGrassRenderSnapshot& out_snapshot)
 {
+  return CopySnapshot(uiWorldIndex, out_snapshot, true);
+}
+
+bool plGrassGpuManager::GetPlannedRenderSnapshot(plUInt32 uiWorldIndex, plGrassRenderSnapshot& out_snapshot)
+{
+  return CopySnapshot(uiWorldIndex, out_snapshot, false);
+}
+
+bool plGrassGpuManager::CopySnapshot(plUInt32 uiWorldIndex, plGrassRenderSnapshot& out_snapshot, bool bRequireRecorded)
+{
   out_snapshot = plGrassRenderSnapshot();
   if (s_pData == nullptr || !cvar_VegetationGrassEnable)
     return false;
 
   PL_LOCK(s_pData->m_Mutex);
   Data::World* pWorld = s_pData->FindWorld(uiWorldIndex);
-  if (pWorld == nullptr || !pWorld->m_Snapshot.m_bValid)
+  if (pWorld == nullptr || !pWorld->m_Snapshot.m_bValid || pWorld->m_pRecording == nullptr ||
+      pWorld->m_pRecording->m_bFailed || (bRequireRecorded && !pWorld->m_pRecording->Complete()))
     return false;
 
   out_snapshot = pWorld->m_Snapshot;
@@ -1653,7 +1791,31 @@ void plGrassGpuManager::OnRenderEvent(const plRenderWorldRenderEvent& e)
   PL_PROFILE_SCOPE("Grass");
   PL_LOCK(s_pData->m_Mutex);
 
-  // The previous frame's graph finished recording before this frame's BeginRender.
+  // EndFrame joins command recording. Consume every result before releasing its frame-owned counters.
+  plUInt32 uiFailedRecordings = 0;
+  plUInt32 uiSimulationRetries = 0;
+  plUInt32 uiWaitingForBuffers = 0;
+  for (const auto& pWork : s_pData->m_FrameWork)
+  {
+    if (Data::World* pWorld = s_pData->FindWorld(pWork->m_uiWorldIndex))
+    {
+      pWorld->m_pRecording = nullptr;
+      if (!pWork->m_Recording.Complete())
+      {
+        // A partial command stream can include overlapping kills, uploads and copies. Rebuild only this world
+        // from its authoritative sources instead of replaying a potentially stale sequence.
+        ++uiFailedRecordings;
+        s_pData->ResetGrowth(*pWorld);
+      }
+      else if (pWork->m_uiSteps > 0 && !pWork->m_bSimulationRecorded)
+      {
+        // Simulation can start again at the analytic rest pose without discarding valid generated roots.
+        ++uiSimulationRetries;
+        for (Data::Page& page : pWorld->m_Pages)
+          page.m_bNeedsWake = true;
+      }
+    }
+  }
   s_pData->m_FrameWork.Clear();
 
   plUInt32 uiResident = 0;
@@ -1665,6 +1827,8 @@ void plGrassGpuManager::OnRenderEvent(const plRenderWorldRenderEvent& e)
   for (auto it = s_pData->m_Worlds.GetIterator(); it.IsValid(); ++it)
   {
     Data::World& world = *it.Value();
+
+    Data::RecycleSlots(world, plRenderWorld::GetFrameCounter());
 
     // A world without sources releases its pool after a grace period.
     if (world.m_uiUsedSources == 0 && world.m_PendingSlots.IsEmpty())
@@ -1679,11 +1843,14 @@ void plGrassGpuManager::OnRenderEvent(const plRenderWorldRenderEvent& e)
 
     if (!cvar_VegetationGrassEnable)
     {
-      world.m_Snapshot.m_bValid = false;
+      if (!world.m_Pages.IsEmpty() || !world.m_Commands.IsEmpty() || !world.m_Upload.IsEmpty())
+        s_pData->ResetGrowth(world);
       continue;
     }
 
     s_pData->ProcessWorld(it.Key(), world);
+    if (world.m_bAllocationBlocked)
+      ++uiWaitingForBuffers;
     uiResident += world.m_uiResidentStrands;
     uiSimulated += world.m_uiSimulatedStrands;
     uiUsedPages += world.m_uiUsedPages;
@@ -1714,6 +1881,9 @@ void plGrassGpuManager::OnRenderEvent(const plRenderWorldRenderEvent& e)
   }
 
   // Summed over every world; the page budget applies to each world separately.
+  plStats::SetStat("Vegetation/Grass/RecordingFailures", uiFailedRecordings);
+  plStats::SetStat("Vegetation/Grass/SimulationRetries", uiSimulationRetries);
+  plStats::SetStat("Vegetation/Grass/WorldsWaitingForBuffers", uiWaitingForBuffers);
   plStats::SetStat("Vegetation/Grass/ResidentStrands", uiResident);
   plStats::SetStat("Vegetation/Grass/SimulatedStrands", uiSimulated);
   plStats::SetStat("Vegetation/Grass/PoolPagesUsed", uiUsedPages);

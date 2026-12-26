@@ -109,7 +109,7 @@ plGrassCullPass::Declaration plGrassCullPass::Prepare(bool bAllowResize)
   const plCamera& camera = data.GetCamera();
 
   plGrassRenderSnapshot snapshot;
-  if (!plGrassGpuManager::GetRenderSnapshot(data.GetWorldIndex(), snapshot) || !snapshot.IsUsable())
+  if (!plGrassGpuManager::GetPlannedRenderSnapshot(data.GetWorldIndex(), snapshot) || !snapshot.IsUsable())
     return decl;
 
   const plUInt32 uiInstanceCount = camera.IsStereoscopic() ? 2 : 1;

@@ -58,7 +58,7 @@ void plGrassContactAOPass::Prepare()
   if (plGrassGpuManager::GetAOMode() != plGrassAOMode::All || cvar_GrassContactAOStrength <= 0.0f || cvar_GrassContactAODistance <= 0.0f ||
       data.GetViewData().m_CameraUsageHint == plCameraUsageHint::Shadow)
     return;
-  plGrassGpuManager::GetRenderSnapshot(data.GetWorldIndex(), m_Snapshot);
+  plGrassGpuManager::GetPlannedRenderSnapshot(data.GetWorldIndex(), m_Snapshot);
   // Respect view exclusions and hidden grass layers, just as the blade renderer does.
   plHashSet<plUInt32> visibleSources;
   const plRenderData::Category categories[] = {plDefaultRenderDataCategories::LitOpaqueStatic, plDefaultRenderDataCategories::LitOpaqueDynamic,

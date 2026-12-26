@@ -82,6 +82,12 @@ public:
   /// \brief True while Vegetation.Grass.Enable is set.
   static bool IsEnabled();
 
+  /// False while grass is disabled or a failed buffer transaction is awaiting retry.
+  static bool CanQueueGrowth(plUInt32 uiWorldIndex);
+
+  /// After a pool reset a surviving source replays current authored state once, within its normal streaming budget.
+  static bool ConsumeRegrowRequest(plUInt32 uiWorldIndex, plGrassSourceHandle hSource);
+
   /// Procedural root/cover AO and receiver contact AO, controlled by Vegetation.Grass.AO.Mode.
   static plGrassAOMode GetAOMode();
 
@@ -135,6 +141,10 @@ public:
   /// pool is full.
   static plResult UploadRoots(plUInt32 uiWorldIndex, plGrassSourceHandle hSource, plArrayPtr<const plGrassStrandStatic> roots, const plBoundingBox& localBounds);
 
+  /// Replace surface-specific growth settings and roots together. A refusal keeps the previous source intact.
+  static plResult ReplaceSurfaceRoots(plUInt32 uiWorldIndex, plGrassSourceHandle hSource, plArrayPtr<const plGrassStrandStatic> roots,
+    const plBoundingBox& localBounds, const plGrassSettings* pSettings, float fTextureAspect);
+
   /// \brief Packs one CPU-grown strand for UploadRoots: source-space root and growth axis, length in metres, tangent
   /// angle as a 0..1 fraction of a turn, atlas rect index and a hash seed.
   static void MakeStrandStatic(const plVec3& vRoot, const plVec3& vAxis, float fLength, float fTangentAngle01, plUInt32 uiAtlasIndex, plUInt32 uiSeed, plGrassStrandStatic& out_strand);
@@ -146,7 +156,10 @@ public:
   /// and whether the world simulates. A world that stops submitting keeps its pool but stops simulating.
   static void SubmitWorldFrame(plUInt32 uiWorldIndex, const plVec3& vMainCamera, bool bHasCamera, plTime deltaTime, bool bSimulate);
 
-  /// \brief Copies the world's render snapshot of the current frame. False when the world has no pool.
+  /// Graph declarations need this frame's planned buffers before PreRender recording can run.
+  static bool GetPlannedRenderSnapshot(plUInt32 uiWorldIndex, plGrassRenderSnapshot& out_snapshot);
+
+  /// Returns a snapshot only after the upload and generation commands have recorded successfully.
   static bool GetRenderSnapshot(plUInt32 uiWorldIndex, plGrassRenderSnapshot& out_snapshot);
 
   /// \brief Strands in the world's pool pages and strands simulated last frame.
@@ -156,6 +169,7 @@ public:
   static void OnShutdown();
 
 private:
+  static bool CopySnapshot(plUInt32 uiWorldIndex, plGrassRenderSnapshot& out_snapshot, bool bRequireRecorded);
   static void OnRenderEvent(const plRenderWorldRenderEvent& e);
 
   struct Data;
