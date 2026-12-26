@@ -74,15 +74,15 @@ namespace
   }
 
   /// The layer's committed Data and GrassCoverage, the coverage on the layer's Grass Texel Size.
-  void LoadLayer(plGameObjectDocument* pDocument, const plDocumentObject* pComponent, plVegetationLayerData& out_data, plGrassCoverageData& out_grass, plTransform& out_transform)
+  bool LoadLayer(plGameObjectDocument* pDocument, const plDocumentObject* pComponent, plVegetationLayerData& out_data, plGrassCoverageData& out_grass, plTransform& out_transform)
   {
     const plVariant value = pComponent->GetTypeAccessor().GetValue("Data");
     if (!value.IsA<plDataBuffer>() || out_data.FromBuffer(value.Get<plDataBuffer>()).Failed())
-      out_data = plVegetationLayerData();
+      return false;
 
     const plVariant grass = pComponent->GetTypeAccessor().GetValue("GrassCoverage");
     if (!grass.IsA<plDataBuffer>() || out_grass.FromBuffer(grass.Get<plDataBuffer>()).Failed())
-      out_grass.Clear();
+      return false;
 
     const plVariant texelSize = pComponent->GetTypeAccessor().GetValue("GrassTexelSize");
     const float fTexelSize = plGrassCoverageData::ClampTexelSize(texelSize.CanConvertTo<float>() ? texelSize.ConvertTo<float>() : plGrassCoverageData::DefaultTexelSize);
@@ -92,6 +92,7 @@ namespace
       out_grass.Resample(fTexelSize);
 
     out_transform = pDocument->GetGlobalTransform(pComponent->GetParent());
+    return true;
   }
 
   /// Layer-space bounds of the plants, coverage and clearings; invalid for an empty layer. Without any height (only
@@ -232,7 +233,12 @@ namespace
       plVegetationLayerData data;
       plGrassCoverageData grass;
       plTransform layerTransform;
-      LoadLayer(pDocument, pComponent, data, grass, layerTransform);
+      if (!LoadLayer(pDocument, pComponent, data, grass, layerTransform))
+      {
+        pHistory->CancelTransaction();
+        plLog::Warning("Vegetation fill was cancelled because a layer could no longer be read.");
+        return;
+      }
 
       const bool bReplaced = part.m_Request.ApplyFillReplace(data, &grass);
       bool bPlants = bReplaced && !part.m_Request.m_Types.IsEmpty();
@@ -415,7 +421,8 @@ namespace
     plVegetationLayerData data;
     plGrassCoverageData grass;
     plTransform layerTransform;
-    LoadLayer(pDocument, pComponent, data, grass, layerTransform);
+    if (!LoadLayer(pDocument, pComponent, data, grass, layerTransform))
+      return plStatus("The vegetation layer could not be read. Fill has been cancelled.");
 
     plBoundingBox region;
     if (settings.m_vExtent.x > 0.0f && settings.m_vExtent.y > 0.0f)

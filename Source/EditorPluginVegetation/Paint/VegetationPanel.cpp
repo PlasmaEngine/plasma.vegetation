@@ -246,18 +246,16 @@ void plVegetationPanel::UpdateStatistics()
   {
     plVegetationLayerData data;
     const plVariant value = pComponent->GetTypeAccessor().GetValue("Data");
-    if (value.IsA<plDataBuffer>())
-    {
-      data.FromBuffer(value.Get<plDataBuffer>()).IgnoreResult();
-    }
-
     plGrassCoverageData coverage;
     const plVariant grass = pComponent->GetTypeAccessor().GetValue("GrassCoverage");
-    const plUInt32 uiCoverageBytes = grass.IsA<plDataBuffer>() ? grass.Get<plDataBuffer>().GetCount() : 0;
-    if (grass.IsA<plDataBuffer>() && coverage.FromBuffer(grass.Get<plDataBuffer>()).Failed())
+    if (!value.IsA<plDataBuffer>() || !grass.IsA<plDataBuffer>() ||
+        data.FromBuffer(value.Get<plDataBuffer>()).Failed() || coverage.FromBuffer(grass.Get<plDataBuffer>()).Failed())
     {
-      coverage.Clear();
+      m_sStatistics = "Unable to read this layer. Check its saved data before painting or filling.";
+      RefreshView();
+      return;
     }
+    const plUInt32 uiCoverageBytes = grass.Get<plDataBuffer>().GetCount();
 
     plUInt64 uiStrands = 0;
     for (const plGrassCoverageEntry& entry : coverage.m_Entries)
@@ -266,7 +264,7 @@ void plVegetationPanel::UpdateStatistics()
     }
 
     sText.SetFormat("Plant instances: {}\nPlant types: {}\nPlant blob: {} KB\nCoverage tiles: {}\nPainted area: {} m\xC2\xB2\nEst. strands: {}\nCoverage blob: {} KB",
-      data.GetInstanceCount(), data.m_Entries.GetCount(), value.IsA<plDataBuffer>() ? value.Get<plDataBuffer>().GetCount() / 1024 : 0,
+      data.GetInstanceCount(), data.m_Entries.GetCount(), value.Get<plDataBuffer>().GetCount() / 1024,
       coverage.GetTileCount(), plArgF(coverage.GetPaintedArea(), 0), uiStrands, plArgF(uiCoverageBytes / 1024.0, 1));
   }
 

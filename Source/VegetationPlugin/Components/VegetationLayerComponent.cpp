@@ -1,6 +1,7 @@
 #include <VegetationPlugin/VegetationPluginPCH.h>
 
 #include <Core/Messages/TransformChangedMessage.h>
+#include <Foundation/Logging/Log.h>
 #include <Core/WorldSerializer/WorldReader.h>
 #include <Core/WorldSerializer/WorldWriter.h>
 #include <VegetationPlugin/Components/VegetationLayerComponent.h>
@@ -73,23 +74,30 @@ void plVegetationLayerComponent::DeserializeComponent(plWorldReader& inout_strea
   const plUInt32 uiVersion = inout_stream.GetComponentTypeVersion(GetStaticRTTI());
   auto& s = inout_stream.GetStream();
 
-  s.ReadArray(m_Data).IgnoreResult();
-  m_Parsed.FromBuffer(m_Data).IgnoreResult();
-
-  m_GrassCoverage.Clear();
-  m_fGrassTexelSize = plGrassCoverageData::DefaultTexelSize;
-
-  if (uiVersion >= 2)
+  plDataBuffer vegetation, coverage;
+  float fTexelSize = plGrassCoverageData::DefaultTexelSize;
+  if (s.ReadArray(vegetation).Failed() ||
+      (uiVersion >= 2 && (s.ReadArray(coverage).Failed() || s.ReadDWordValue(&fTexelSize).Failed())))
   {
-    s.ReadArray(m_GrassCoverage).IgnoreResult();
-    s >> m_fGrassTexelSize;
-    m_fGrassTexelSize = plGrassCoverageData::ClampTexelSize(m_fGrassTexelSize);
+    plLog::Error("Could not read the vegetation layer from the scene.");
+    return;
   }
 
-  if (m_GrassParsed.FromBuffer(m_GrassCoverage).Failed())
+  plVegetationLayerData parsed;
+  plGrassCoverageData grass;
+  if (parsed.FromBuffer(vegetation).Failed() || grass.FromBuffer(coverage).Failed())
   {
-    m_GrassParsed.Clear();
+    plLog::Error("The vegetation layer could not be decoded. Keeping the previous layer.");
+    return;
   }
+
+  m_Data = std::move(vegetation);
+  m_GrassCoverage = std::move(coverage);
+  m_Parsed = std::move(parsed);
+  m_GrassParsed.AssignAndTrackChanges(grass);
+  m_fGrassTexelSize = plGrassCoverageData::ClampTexelSize(fTexelSize);
+  m_bStrokePreview = false;
+  m_bDirty = true;
 }
 
 void plVegetationLayerComponent::OnActivated()
@@ -122,23 +130,45 @@ void plVegetationLayerComponent::OnDeactivated()
 
 void plVegetationLayerComponent::SetData(const plDataBuffer& data)
 {
-  m_Data = data;
-  m_Parsed.FromBuffer(m_Data).IgnoreResult();
+  plVegetationLayerData parsed;
+  if (parsed.FromBuffer(data).Failed())
+  {
+    plLog::Warning("Could not apply the vegetation layer. Keeping the current plants and clearings.");
+    return;
+  }
 
+  if (m_bStrokePreview)
+  {
+    // The edit may commit only plants. Restore the grass part of the preview from its committed blob.
+    plGrassCoverageData grass;
+    if (grass.FromBuffer(m_GrassCoverage).Failed())
+      return;
+    m_GrassParsed.AssignAndTrackChanges(grass);
+  }
+
+  m_Data = data;
+  m_Parsed = std::move(parsed);
   m_bStrokePreview = false;
   m_bDirty = true;
 }
 
 void plVegetationLayerComponent::SetGrassCoverageBlob(const plDataBuffer& data)
 {
-  m_GrassCoverage = data;
-
   plGrassCoverageData parsed;
-  if (parsed.FromBuffer(m_GrassCoverage).Failed())
+  if (parsed.FromBuffer(data).Failed())
   {
-    parsed = plGrassCoverageData();
+    plLog::Warning("Could not apply the grass layer. Keeping the current coverage.");
+    return;
   }
 
+  if (m_bStrokePreview)
+  {
+    if (m_Parsed.FromBuffer(m_Data).Failed())
+      return;
+    m_bDirty = true;
+  }
+
+  m_GrassCoverage = data;
   m_GrassParsed.AssignAndTrackChanges(parsed);
   m_bStrokePreview = false;
 }
@@ -158,21 +188,17 @@ void plVegetationLayerComponent::ClearStrokePreview()
   if (!m_bStrokePreview)
     return;
 
+  plVegetationLayerData vegetation;
+  plGrassCoverageData grass;
+  if (vegetation.FromBuffer(m_Data).Failed() || grass.FromBuffer(m_GrassCoverage).Failed())
+  {
+    plLog::Warning("Could not restore the saved vegetation layer. Keeping the current stroke preview.");
+    return;
+  }
+
+  m_Parsed = std::move(vegetation);
+  m_GrassParsed.AssignAndTrackChanges(grass);
   m_bStrokePreview = false;
-
-  if (m_Parsed.FromBuffer(m_Data).Failed())
-  {
-    m_Parsed = plVegetationLayerData();
-  }
-
-  plGrassCoverageData parsed;
-  if (parsed.FromBuffer(m_GrassCoverage).Failed())
-  {
-    parsed = plGrassCoverageData();
-  }
-
-  m_GrassParsed.AssignAndTrackChanges(parsed);
-
   m_bDirty = true;
 }
 
