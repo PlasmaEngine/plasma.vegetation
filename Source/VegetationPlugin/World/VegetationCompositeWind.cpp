@@ -2,6 +2,7 @@
 
 #include <Foundation/Algorithm/HashingUtils.h>
 #include <VegetationPlugin/World/VegetationCompositeWind.h>
+#include <VegetationPlugin/World/VegetationInteraction.h>
 #include <VegetationPlugin/World/VegetationWorldModule.h>
 
 //////////////////////////////////////////////////////////////////////////
@@ -280,8 +281,10 @@ void plVegetationCompositeTreeWind::UpdateGroup(plVegetationCellGroup& ref_group
     bool bWanted = false;
     if (fDistanceSq <= fDrawReach * fDrawReach)
     {
-      bWanted = tree.m_uiWindPins > 0 || (settings.m_fPromoteRadius > 0.0f && fDistanceSq <= settings.m_fPromoteRadius * settings.m_fPromoteRadius);
-      for (plUInt32 t = 0; t < touches.GetCount() && !bWanted; ++t)
+      // Pins are explicit requests. Wind-free trees need no camera palette until a local touch arrives.
+      const bool bCamera = settings.m_fPromoteRadius > 0.0f && fDistanceSq <= settings.m_fPromoteRadius * settings.m_fPromoteRadius;
+      bWanted = tree.m_uiWindPins > 0 || (bCamera && plVegetationInteraction::Wind(tree.m_Flags));
+      for (plUInt32 t = 0; t < touches.GetCount() && !bWanted && plVegetationInteraction::Touch(tree.m_Flags); ++t)
       {
         const float fReach = touches[t].m_fRadius + fTreeRadius + settings.m_fTouchMargin;
         bWanted = (touches[t].m_vPosition - tree.m_vPosition).GetLengthSquared() <= fReach * fReach;

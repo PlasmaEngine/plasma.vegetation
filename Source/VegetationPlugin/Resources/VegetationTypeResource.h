@@ -16,7 +16,7 @@
 
 using plTexture2DResourceHandle = plTypedResourceHandle<class plTexture2DResource>;
 
-/// \brief Wind response of a type, mirrored into plVegetationWindProfile in the shader.
+/// \brief Exported wind metadata. Stock foliage materials use their own profile, with per-instance vetoes.
 struct PL_VEGETATIONPLUGIN_DLL plVegetationWindSettings
 {
   float m_fBendStiffness = 0.35f;
@@ -32,14 +32,14 @@ struct PL_VEGETATIONPLUGIN_DLL plVegetationWindSettings
   void Load(plStreamReader& inout_stream);
 };
 
-/// \brief How the type reacts to characters and what blocks them.
+/// \brief Exported metadata for custom consumers. The stock plugin uses one touch map per world.
 struct PL_VEGETATIONPLUGIN_DLL plVegetationTouchSettings
 {
-  float m_fRecovery = 1.5f;        ///< Per second, how fast the interaction map recovers under this type.
+  float m_fRecovery = 1.5f;        ///< Suggested recovery rate per second.
   float m_fCrush = 0.3f;           ///< 0..1, how far touched vertices are pressed down.
-  plString m_sCollisionPrefab;     ///< Prefab instantiated for instances near a touch source; empty = no collision.
+  plString m_sCollisionPrefab;     ///< Optional prefab reference. The plugin does not spawn it.
   float m_fCollisionRadius = 15.0f;
-  plString m_sTouchTag;            ///< Tag reported in plMsgVegetationTouched.
+  plString m_sTouchTag;            ///< Optional game tag. No touch message is emitted here.
 
   void Save(plStreamWriter& inout_stream) const;
   void Load(plStreamReader& inout_stream);

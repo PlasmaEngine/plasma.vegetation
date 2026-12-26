@@ -6,6 +6,7 @@
 #include <VegetationPlugin/Resources/VegetationTypeResource.h>
 #include <VegetationPlugin/World/VegetationCompositeSplit.h>
 #include <VegetationPlugin/World/VegetationCompositeWind.h>
+#include <VegetationPlugin/World/VegetationInteraction.h>
 #include <VegetationPlugin/World/VegetationWorldModule.h>
 
 // CPU checks of how vegetation cells draw foliage composites: the per-tree parts/merged split and when it reports a
@@ -632,6 +633,46 @@ PL_CREATE_SIMPLE_TEST(ForestCells, WindTileLifetime)
     tiles.ReleaseAll(backend);
     PL_TEST_INT(backend.GetAlive(true), 0);
     PL_TEST_INT(tiles.GetVariantCount(), 0);
+  }
+}
+
+PL_CREATE_SIMPLE_TEST(ForestCells, IndependentWindAndTouch)
+{
+  for (plUInt32 i = 0; i < 4; ++i)
+  {
+    plBitflags<plVegetationInstanceFlags> flags = plVegetationInstanceFlags::Hero;
+    flags.Add(plVegetationInstanceFlags::NoShadow);
+    if (i & 1)
+      flags.Add(plVegetationInstanceFlags::NoWind);
+    if (i & 2)
+      flags.Add(plVegetationInstanceFlags::NoTouch);
+
+#if defined(PL_INSTANCE_RIGID_FLAGS)
+    const plUInt32 expected = (i & 1 ? PL_INSTANCE_NO_WIND : 0u) | (i & 2 ? PL_INSTANCE_NO_TOUCH : 0u);
+    PL_TEST_INT(plVegetationInteraction::RigidOptions(flags), i == 0 ? 0u : PL_INSTANCE_RIGID_FLAGS | expected);
+    for (plUInt32 j = 0; j < 4; ++j)
+    {
+      FakeWindBackend backend;
+      plVegetationCompositeWindSettings settings;
+      plVegetationCellGroup group;
+      group.m_Instances.PushBack(MakeTree(plVec3(10, 10, 0)));
+      group.m_Instances[0].m_Flags = flags;
+      const bool bNear = (j & 1) != 0;
+      const bool bTouch = (j & 2) != 0;
+      auto inputs = MakeGroupInputs(bNear ? plVec3(10, 11, 0) : plVec3(200, 200, 0));
+      plVegetationCompositeTreeWind::TouchSphere touch = {plVec3(11, 10, 0), 0.5f};
+      if (bTouch)
+        inputs.m_Touches = plArrayPtr<const plVegetationCompositeTreeWind::TouchSphere>(&touch, 1);
+
+      plVegetationCompositeTreeWind::GroupResult result;
+      plVegetationCompositeTreeWind::UpdateGroup(group, inputs, 0.1f, settings, backend, result);
+      const bool bPromote = (bNear && !(i & 1)) || (bTouch && !(i & 2));
+      PL_TEST_INT(result.m_uiPromoted, bPromote ? 1 : 0);
+      plVegetationCompositeTreeWind::ReleaseTree(group, group.m_Instances[0], backend);
+    }
+#else
+    PL_TEST_INT(plVegetationInteraction::RigidOptions(flags), 0u);
+#endif
   }
 }
 
