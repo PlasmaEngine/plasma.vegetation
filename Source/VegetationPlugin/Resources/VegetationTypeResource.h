@@ -258,11 +258,16 @@ private:
 
   void ResolveHandles();
   void ResetCompositeInfo();
+  friend class plVegetationWorldModule;
+  void InvalidateMeshBounds() const;
+  plVec2 GetMeshDimensions() const;
 
   plVegetationTypeResourceDescriptor m_Descriptor;
   plHybridArray<plMeshResourceHandle, plVegetationMaxLods> m_LodMeshes;
   plHybridArray<plMaterialResourceHandle, 4> m_MaterialOverrides;
   plColorGradientResourceHandle m_hColorGradient;
+  mutable plMutex m_BoundsMutex;
+  mutable plUInt32 m_uiBoundsRevision = 0;
   mutable float m_fBoundingRadius = 0.0f;
   mutable float m_fBoundingHeight = 1.0f;
 

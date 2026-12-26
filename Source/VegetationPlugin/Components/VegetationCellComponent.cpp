@@ -222,7 +222,11 @@ plBoundingBox plVegetationCellComponent::ComputeWorldBox() const
     {
       plResourceLock<plVegetationTypeResource> pType(group.m_hType, plResourceAcquireMode::AllowLoadingFallback_NeverFail);
       if (pType.GetAcquireResult() == plResourceAcquireResult::Final)
+      {
+        if (const auto* pModule = GetWorld()->GetModuleReadOnly<plVegetationWorldModule>())
+          pModule->WatchCellDependencies(*pType.GetPointer());
         fRadius = pType->GetBoundingRadius();
+      }
     }
 
     for (const auto& inst : group.m_Instances)
@@ -259,24 +263,23 @@ void plVegetationCellComponent::InvalidateCachedShadows()
   m_LastCasterBox = newBox;
 }
 
+void plVegetationCellComponent::ReleaseViewSet(const plRenderDataManager* pRenderDataManager, SetState& ref_set)
+{
+  for (LodBatch& batch : ref_set.m_Lods)
+  {
+    if (pRenderDataManager != nullptr && !batch.m_Offset.IsInvalidated())
+      pRenderDataManager->DeleteInstanceData(batch.m_Offset);
+  }
+}
+
 void plVegetationCellComponent::ReleaseBatches(const plRenderDataManager* pRenderDataManager) const
 {
   // Called from extraction (read-only world) and from deactivation; the manager comes from the caller so no
   // writable world lookup happens here.
   for (GroupState& state : m_GroupStates)
   {
-    for (plUInt32 lod = 0; lod < plVegetationMaxLods; ++lod)
-    {
-      for (LodBatch* pBatch : {&state.m_Main.m_Lods[lod], &state.m_Shadow.m_Lods[lod]})
-      {
-        if (pRenderDataManager != nullptr && !pBatch->m_Offset.IsInvalidated())
-        {
-          pRenderDataManager->DeleteInstanceData(pBatch->m_Offset);
-        }
-
-        *pBatch = LodBatch();
-      }
-    }
+    for (SetState& set : state.m_Views)
+      ReleaseViewSet(pRenderDataManager, set);
 
     ReleaseCompositeSet(pRenderDataManager, state.m_Composite.m_Main);
     ReleaseCompositeSet(pRenderDataManager, state.m_Composite.m_Shadow);
@@ -364,6 +367,8 @@ void plVegetationCellComponent::OnMsgExtractRenderData(plMsgExtractRenderData& m
     return;
 
   const plCamera* pCamera = msg.m_pView->GetCullingCamera();
+  if (pCamera == nullptr)
+    return;
 
   plVec3 vCameraPosition;
   float fTanHalfFov;
@@ -381,11 +386,6 @@ void plVegetationCellComponent::OnMsgExtractRenderData(plMsgExtractRenderData& m
     const auto& viewport = msg.m_pView->GetViewport();
     const float fAspectRatio = viewport.width / plMath::Max(viewport.height, 1.0f);
     fTanHalfFov = plMath::Tan(pCamera->GetFovY(fAspectRatio) * 0.5f);
-
-    if (bMain)
-    {
-      pModule->ReportMainCamera(vCameraPosition, fTanHalfFov, viewport.height);
-    }
   }
 
   // Main views and multiple shadow union views extract this component concurrently.
@@ -431,8 +431,6 @@ void plVegetationCellComponent::BuildBatches(const plVegetationCellGroup& group,
     return;
 
   const plUInt32 uiLodCount = plMath::Min(pType->GetLodCount(), plVegetationMaxLods);
-  SetState& set = bShadow ? state.m_Shadow : state.m_Main;
-  LodBatch* pBatches = set.m_Lods;
   const plUInt64 uiCurrentFrame = plRenderWorld::GetFrameCounter();
 
   const float fDistanceScale = plMath::Max(cvar_VegetationDrawDistanceScale.GetValue(), 0.0f);
@@ -441,20 +439,28 @@ void plVegetationCellComponent::BuildBatches(const plVegetationCellGroup& group,
   if (bShadow)
     fCullDistance = plMath::Min(fCullDistance, render.m_fShadowCullDistance * fDistanceScale);
 
-  // The shader evaluates crossfade against this frame's camera. Cached membership must follow that camera
-  // too: a percentage of cull distance can leave a nearby tree in a fully discarded LOD for tens of metres.
-  // Keep allocations and reuse membership only while the camera/projection and other inputs are unchanged.
-  const bool bRefill = set.m_uiFrame == 0 || set.m_fFillDistanceScale != fDistanceScale || set.m_fFillDensity != fDensity ||
-                       set.m_fFillTanHalfFov != fTanHalfFov || !vCameraPosition.IsEqual(set.m_vFillCamera, 0.0001f);
-
-  if (bRefill && set.m_uiFrame != uiCurrentFrame)
+  // A second view must never refill the offsets already emitted for a different projection this frame.
+  auto& views = state.m_Views;
+  for (plUInt32 i = views.GetCount(); i > 0; --i)
   {
-    set.m_uiFrame = uiCurrentFrame;
-    set.m_vFillCamera = vCameraPosition;
-    set.m_fFillTanHalfFov = fTanHalfFov;
-    set.m_fFillDistanceScale = fDistanceScale;
-    set.m_fFillDensity = fDensity;
+    if (plVegetationViewBatchKey::Retired(uiCurrentFrame, views[i - 1].m_uiFrame))
+    {
+      ReleaseViewSet(msg.m_pRenderDataManager, views[i - 1]);
+      views.RemoveAtAndSwap(i - 1);
+    }
+  }
 
+  const plVegetationViewBatchKey key{vCameraPosition.x, vCameraPosition.y, vCameraPosition.z, fTanHalfFov, fDistanceScale,
+    fDensity, pType->GetCurrentResourceChangeCounter(), bShadow};
+  const plUInt32 uiIndex = key.Select(views, uiCurrentFrame);
+  SetState& set = uiIndex < views.GetCount() ? views[uiIndex] : views.ExpandAndGetRef();
+  set.m_uiFrame = uiCurrentFrame;
+  LodBatch* pBatches = set.m_Lods;
+
+  if (!set.m_bReady || !key.Matches(set.m_Key))
+  {
+    set.m_Key = key;
+    set.m_bReady = true;
     const float fThinStart = fCullDistance * plMath::Clamp(render.m_fThinningStart, 0.0f, 1.0f);
     const float fRadius = pType->GetBoundingRadius();
     const float fCrossfade = plMath::Clamp(render.m_fLodCrossfade, 0.0f, 0.5f);
@@ -547,6 +553,7 @@ void plVegetationCellComponent::BuildBatches(const plVegetationCellGroup& group,
       plArrayPtr<plPerInstanceData> instanceData = msg.m_pRenderDataManager->GetOrCreateInstanceData(this, true, batch.m_hBuffer, batch.m_Offset, uiCapacity);
       if (instanceData.GetCount() < batch.m_uiVisible)
       {
+        set.m_bReady = false; // Retry on a later extraction even for a stationary camera.
         batch.m_uiVisible = 0;
         continue;
       }
@@ -659,6 +666,7 @@ void plVegetationCellComponent::BuildCompositeBatches(const plVegetationCellGrou
     ReleaseCompositeBatch(msg.m_pRenderDataManager, ref_state.m_CellShadow);
     ref_state.m_bCellBuilt = false;
     ref_state.m_Split.Reset();
+    ref_state.m_uiFrame = 0xFFFFFFFFFFFFFFFF;
     ref_state.m_uiTypeChangeCounter = type.GetCurrentResourceChangeCounter();
   }
 

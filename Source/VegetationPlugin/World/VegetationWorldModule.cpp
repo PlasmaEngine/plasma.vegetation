@@ -176,11 +176,13 @@ void plVegetationWorldModule::Initialize()
   grassDesc.m_bOnlyUpdateWhenSimulating = false;
   RegisterUpdateFunction(grassDesc);
 
+  plResourceManager::GetResourceEvents().AddEventHandler(plMakeDelegate(&plVegetationWorldModule::OnVegetationResourceEvent, this));
   plRTSceneChunkSource::Register(GetWorld(), this);
 }
 
 void plVegetationWorldModule::Deinitialize()
 {
+  plResourceManager::GetResourceEvents().RemoveEventHandler(plMakeDelegate(&plVegetationWorldModule::OnVegetationResourceEvent, this));
   plRTSceneChunkSource::Unregister(GetWorld(), this);
 
   WorldClear();
@@ -348,6 +350,18 @@ void plVegetationWorldModule::GatherPhysicsTouchSources(const plVec3& vFocus)
 
 void plVegetationWorldModule::WorldClear()
 {
+  {
+    PL_LOCK(m_InputMutex);
+    m_ChangedTypes.Clear();
+    m_ChangedGradients.Clear();
+    m_ChangedMeshes.Clear();
+    m_WatchedGradients.Clear();
+    m_WatchedMeshes.Clear();
+    m_bCameraPending = false;
+  }
+  m_vMainCameraPosition = plVec3::MakeZero();
+  m_fMainCameraTanHalfFov = 0.5f;
+  m_fMainCameraViewportHeight = 1080.0f;
   for (GrassLayerSource* pSource : m_GrassSources)
   {
     DestroyGrassSource(*pSource);
@@ -387,9 +401,118 @@ void plVegetationWorldModule::WorldClear()
   m_uiTotalInstances = 0;
 }
 
+void plVegetationWorldModule::WatchCellDependencies(const plVegetationTypeResource& type) const
+{
+  PL_LOCK(m_InputMutex);
+  if (type.GetLodCount() > 0 && type.GetLodMesh(0).IsValid())
+    m_WatchedMeshes.Insert(type.GetLodMesh(0).GetResourceIDHash());
+  if (type.GetColorGradient().IsValid())
+    m_WatchedGradients.Insert(type.GetColorGradient().GetResourceIDHash());
+}
+
+void plVegetationWorldModule::OnVegetationResourceEvent(const plResourceEvent& event)
+{
+  if (event.m_Type != plResourceEvent::Type::ResourceContentUpdated)
+    return;
+
+  // The loader may notify from another thread. Only resolve cells and update bounds from the world update.
+  if (event.m_pResource->GetDynamicRTTI()->IsDerivedFrom<plVegetationTypeResource>())
+  {
+    PL_LOCK(m_InputMutex);
+    m_ChangedTypes.Insert(event.m_pResource->GetResourceIDHash());
+  }
+  else if (event.m_pResource->GetDynamicRTTI()->IsDerivedFrom<plColorGradientResource>())
+  {
+    PL_LOCK(m_InputMutex);
+    const plUInt64 uiId = event.m_pResource->GetResourceIDHash();
+    if (m_WatchedGradients.Contains(uiId))
+      m_ChangedGradients.Insert(uiId);
+  }
+  else if (event.m_pResource->GetDynamicRTTI()->IsDerivedFrom<plMeshResource>())
+  {
+    PL_LOCK(m_InputMutex);
+    const plUInt64 uiId = event.m_pResource->GetResourceIDHash();
+    if (m_WatchedMeshes.Contains(uiId))
+      m_ChangedMeshes.Insert(uiId);
+  }
+}
+
+void plVegetationWorldModule::RefreshCellResources()
+{
+  plHashSet<plUInt64> types, gradients, meshes;
+  {
+    PL_LOCK(m_InputMutex);
+    types.Swap(m_ChangedTypes);
+    gradients.Swap(m_ChangedGradients);
+    meshes.Swap(m_ChangedMeshes);
+  }
+  if (types.IsEmpty() && gradients.IsEmpty() && meshes.IsEmpty())
+    return;
+
+  // Many cells share a type. Check its dependencies at most once per update.
+  plHashTable<plUInt64, bool> matches;
+  for (auto it = m_Cells.GetIterator(); it.IsValid(); ++it)
+  {
+    plVegetationCell& cell = *it.Value();
+    bool bRefresh = false;
+    for (const auto& group : cell.m_Groups)
+    {
+      const plUInt64 uiType = group.m_hType.GetResourceIDHash();
+      bool bChanged = types.Contains(uiType);
+      if ((!meshes.IsEmpty() || !gradients.IsEmpty()) && !matches.TryGetValue(uiType, bChanged))
+      {
+        plResourceLock<plVegetationTypeResource> pType(group.m_hType, plResourceAcquireMode::AllowLoadingFallback_NeverFail);
+        if (pType.GetAcquireResult() == plResourceAcquireResult::Final)
+        {
+          const auto& gradient = pType->GetColorGradient();
+          bChanged |= gradient.IsValid() && gradients.Contains(gradient.GetResourceIDHash());
+          if (pType->GetLodCount() > 0 && pType->GetLodMesh(0).IsValid() && meshes.Contains(pType->GetLodMesh(0).GetResourceIDHash()))
+          {
+            pType->InvalidateMeshBounds();
+            bChanged = true;
+          }
+        }
+        matches.Insert(uiType, bChanged);
+      }
+      bRefresh |= bChanged;
+    }
+    if (bRefresh)
+      NotifyCellChanged(cell);
+  }
+}
+
+void plVegetationWorldModule::CaptureMainCamera()
+{
+  {
+    PL_LOCK(m_InputMutex);
+    if (m_bCameraPending)
+    {
+      m_vMainCameraPosition = m_vPendingCameraPosition;
+      m_fMainCameraTanHalfFov = m_fPendingCameraTanHalfFov;
+      m_fMainCameraViewportHeight = m_fPendingCameraHeight;
+      m_bCameraPending = false;
+      return;
+    }
+  }
+
+  const plView* pView = plRenderWorld::GetViewByUsageHint(plCameraUsageHint::MainView, plCameraUsageHint::EditorView, GetWorld());
+  const plCamera* pCamera = pView ? pView->GetCullingCamera() : nullptr;
+  if (pCamera == nullptr || pCamera->IsOrthographic())
+    return;
+
+  const auto& viewport = pView->GetViewport();
+  m_vMainCameraPosition = pCamera->GetCenterPosition();
+  m_fMainCameraViewportHeight = plMath::Max(viewport.height, 1.0f);
+  const float fAspect = plMath::Max(viewport.width, 1.0f) / m_fMainCameraViewportHeight;
+  m_fMainCameraTanHalfFov = plMath::Max(plMath::Tan(pCamera->GetFovY(fAspect) * 0.5f), 0.01f);
+}
+
 void plVegetationWorldModule::BeginFrame(const plWorldModule::UpdateContext& context)
 {
   PL_IGNORE_UNUSED(context);
+
+  CaptureMainCamera();
+  RefreshCellResources();
 
   // Touch sources re-register every frame; the touch map consumed last frame's set during rendering.
   m_TouchSources.Clear();
@@ -1538,9 +1661,11 @@ void plVegetationWorldModule::DestroyGrassSource(GrassLayerSource& ref_source, b
 
 void plVegetationWorldModule::ReportMainCamera(const plVec3& vPosition, float fTanHalfFovY, float fViewportHeight) const
 {
-  m_vMainCameraPosition = vPosition;
-  m_fMainCameraTanHalfFov = plMath::Max(fTanHalfFovY, 0.01f);
-  m_fMainCameraViewportHeight = plMath::Max(fViewportHeight, 1.0f);
+  PL_LOCK(m_InputMutex);
+  m_vPendingCameraPosition = vPosition;
+  m_fPendingCameraTanHalfFov = plMath::Max(fTanHalfFovY, 0.01f);
+  m_fPendingCameraHeight = plMath::Max(fViewportHeight, 1.0f);
+  m_bCameraPending = true;
 }
 
 void plVegetationWorldModule::UnregisterBones(plVegetationCellGroup& ref_group, plVegetationCellInstance& ref_instance)

@@ -1,10 +1,12 @@
 #pragma once
 
 #include <Core/World/World.h>
+#include <Foundation/Containers/HashSet.h>
 #include <Foundation/Containers/HashTable.h>
 #include <Foundation/Containers/IdTable.h>
 #include <Foundation/Containers/Map.h>
 #include <Foundation/Threading/AtomicInteger.h>
+#include <Foundation/Threading/Mutex.h>
 #include <Foundation/Types/UniquePtr.h>
 #include <RendererCore/Pipeline/Declarations.h>
 #include <RendererCore/Scene/SceneRegistry.h>
@@ -103,8 +105,8 @@ public:
   plUInt32 GetTotalInstanceCount() const { return m_uiTotalInstances; }
   plUInt32 GetCellCount() const { return m_Cells.GetCount(); }
 
-  /// \brief Position and projection scale of the last main or editor view that extracted a cell; shadow views use it
-  /// for LOD selection because their own cameras are orthographic.
+  /// Queue an explicit primary camera for the next world update. Otherwise it samples the main or editor camera.
+  /// Shadows and composite groups share that snapshot throughout extraction.
   void ReportMainCamera(const plVec3& vPosition, float fTanHalfFovY, float fViewportHeight) const;
   plVec3 GetMainCameraPosition() const { return m_vMainCameraPosition; }
   float GetMainCameraTanHalfFov() const { return m_fMainCameraTanHalfFov; }
@@ -256,6 +258,11 @@ private:
   void RemoveTileFromCell(plVegetationCell& cell, plVegetationTileId tileId);
   void NotifyCellChanged(plVegetationCell& cell);
   void BeginFrame(const plWorldModule::UpdateContext& context);
+  friend class plVegetationCellComponent;
+  void WatchCellDependencies(const plVegetationTypeResource& type) const;
+  void CaptureMainCamera();
+  void OnVegetationResourceEvent(const plResourceEvent& event);
+  void RefreshCellResources();
 
   /// Keeps the shared wind variants of every wind tile with drawn foliage composite trees registered with
   /// plFoliageBonePool, and promotes trees that need their own motion to standalone instances (touch sources, the main
@@ -285,9 +292,20 @@ private:
   plMap<plUInt64, plVegetationCell*> m_Cells; ///< Owned; freed in DestroyCell / WorldClear.
   plUInt32 m_uiTotalInstances = 0;
 
-  mutable plVec3 m_vMainCameraPosition = plVec3::MakeZero();
-  mutable float m_fMainCameraTanHalfFov = 0.5f;
-  mutable float m_fMainCameraViewportHeight = 1080.0f;
+  mutable plMutex m_InputMutex;
+  plHashSet<plUInt64> m_ChangedTypes;
+  plHashSet<plUInt64> m_ChangedGradients;
+  plHashSet<plUInt64> m_ChangedMeshes;
+  mutable plHashSet<plUInt64> m_WatchedMeshes;
+  mutable plHashSet<plUInt64> m_WatchedGradients;
+  mutable bool m_bCameraPending = false;
+  mutable plVec3 m_vPendingCameraPosition = plVec3::MakeZero();
+  mutable float m_fPendingCameraTanHalfFov = 0.5f;
+  mutable float m_fPendingCameraHeight = 1080.0f;
+
+  plVec3 m_vMainCameraPosition = plVec3::MakeZero();
+  float m_fMainCameraTanHalfFov = 0.5f;
+  float m_fMainCameraViewportHeight = 1080.0f;
 
   plUInt32 m_uiFoliageBonesDataIndex = 0xFFFFFFFF;
   plUInt32 m_uiStandaloneCompositeTrees = 0;

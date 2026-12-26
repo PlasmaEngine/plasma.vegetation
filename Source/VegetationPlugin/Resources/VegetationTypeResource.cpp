@@ -301,7 +301,7 @@ plResourceLoadDesc plVegetationTypeResource::UnloadData(Unload WhatToUnload)
   m_LodMeshes.Clear();
   m_MaterialOverrides.Clear();
   m_hColorGradient.Invalidate();
-  m_fBoundingRadius = 0.0f;
+  InvalidateMeshBounds();
   ResetCompositeInfo();
 
   plResourceLoadDesc res;
@@ -377,7 +377,7 @@ void plVegetationTypeResource::ResolveHandles()
     m_hColorGradient = plResourceManager::LoadResource<plColorGradientResource>(m_Descriptor.m_Placement.m_sColorGradient);
   }
 
-  m_fBoundingRadius = 0.0f;
+  InvalidateMeshBounds();
   ResetCompositeInfo();
 }
 
@@ -712,28 +712,56 @@ plMaterialResourceHandle plVegetationTypeResource::GetMaterialOverride(plUInt32 
   return plMaterialResourceHandle();
 }
 
-float plVegetationTypeResource::GetBoundingRadius() const
+void plVegetationTypeResource::InvalidateMeshBounds() const
 {
-  if (m_fBoundingRadius > 0.0f)
-    return m_fBoundingRadius;
+  PL_LOCK(m_BoundsMutex);
+  ++m_uiBoundsRevision;
+  m_fBoundingRadius = 0.0f;
+  m_fBoundingHeight = 1.0f;
+}
 
-  if (m_LodMeshes.IsEmpty())
-    return 1.0f;
+plVec2 plVegetationTypeResource::GetMeshDimensions() const
+{
+  plMeshResourceHandle hMesh;
+  plUInt32 uiRevision;
+  {
+    PL_LOCK(m_BoundsMutex);
+    if (m_fBoundingRadius > 0.0f)
+      return plVec2(m_fBoundingRadius, m_fBoundingHeight);
 
-  plResourceLock<plMeshResource> pMesh(m_LodMeshes[0], plResourceAcquireMode::AllowLoadingFallback_NeverFail);
+    if (m_LodMeshes.IsEmpty() || !m_LodMeshes[0].IsValid())
+      return plVec2(0.0f, 1.0f);
+
+    hMesh = m_LodMeshes[0];
+    uiRevision = m_uiBoundsRevision;
+  }
+
+  // Acquisition can run resource callbacks. Never hold the bounds lock while asking the manager for the mesh.
+  plResourceLock<plMeshResource> pMesh(hMesh, plResourceAcquireMode::AllowLoadingFallback_NeverFail);
   if (pMesh.GetAcquireResult() != plResourceAcquireResult::Final)
-    return 1.0f;
+    return plVec2(0.0f, 1.0f);
 
   const plBoundingBoxSphere& bounds = pMesh->GetBounds();
-  m_fBoundingRadius = bounds.IsValid() ? plMath::Max(bounds.m_fSphereRadius + bounds.m_vCenter.GetLength(), 0.01f) : 1.0f;
-  m_fBoundingHeight = bounds.IsValid() ? plMath::Max(bounds.m_vCenter.z + bounds.m_vBoxHalfExtends.z, 0.0f) : 1.0f;
-  return m_fBoundingRadius;
+  const float fRadius = bounds.IsValid() ? plMath::Max(bounds.m_fSphereRadius + bounds.m_vCenter.GetLength(), 0.01f) : 1.0f;
+  const float fHeight = bounds.IsValid() ? plMath::Max(bounds.m_vCenter.z + bounds.m_vBoxHalfExtends.z, 0.0f) : 1.0f;
+  PL_LOCK(m_BoundsMutex);
+  if (uiRevision == m_uiBoundsRevision)
+  {
+    m_fBoundingRadius = fRadius;
+    m_fBoundingHeight = fHeight;
+  }
+  return plVec2(m_fBoundingRadius, m_fBoundingHeight);
+}
+
+float plVegetationTypeResource::GetBoundingRadius() const
+{
+  const float fRadius = GetMeshDimensions().x;
+  return fRadius > 0.0f ? fRadius : 1.0f;
 }
 
 float plVegetationTypeResource::GetBoundingHeight() const
 {
-  GetBoundingRadius();
-  return m_fBoundingHeight;
+  return GetMeshDimensions().y;
 }
 
 plUInt32 plVegetationTypeResource::SelectLod(float fScreenSize) const
@@ -767,9 +795,9 @@ bool plVegetationTypeResource::IsInRayTracingScene(bool& out_bKnown) const
   }
 
   // GetBoundingRadius caches the bounds only once the first LOD mesh has loaded.
-  GetBoundingRadius();
-  out_bKnown = m_fBoundingRadius > 0.0f;
-  return out_bKnown && m_fBoundingHeight >= c_fAutomaticRayTracingHeight;
+  const plVec2 dimensions = GetMeshDimensions();
+  out_bKnown = dimensions.x > 0.0f;
+  return out_bKnown && dimensions.y >= c_fAutomaticRayTracingHeight;
 }
 
 plUInt32 plVegetationTypeResource::GetRayTracingLod() const

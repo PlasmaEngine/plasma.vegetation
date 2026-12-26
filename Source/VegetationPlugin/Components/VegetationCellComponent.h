@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Foundation/Threading/Mutex.h>
+#include <VegetationPlugin/Components/VegetationViewBatch.h>
 #include <Foundation/Threading/JobSystem.h>
 #include <Foundation/Types/SharedPtr.h>
 #include <RendererCore/Components/RenderComponent.h>
@@ -76,10 +77,8 @@ private:
   struct SetState
   {
     plUInt64 m_uiFrame = 0;
-    plVec3 m_vFillCamera = plVec3(plMath::MaxValue<float>()); ///< camera position the batches were last built for
-    float m_fFillTanHalfFov = 0.0f;
-    float m_fFillDistanceScale = -1.0f;
-    float m_fFillDensity = -1.0f;
+    plVegetationViewBatchKey m_Key = {};
+    bool m_bReady = false;
     LodBatch m_Lods[plVegetationMaxLods];
   };
 
@@ -125,7 +124,7 @@ private:
   struct CompositeState
   {
     plVegetationCompositeSplit m_Split;
-    plUInt64 m_uiFrame = 0; ///< frame the split was last updated in; every view of a frame uses that split
+    plUInt64 m_uiFrame = 0xFFFFFFFFFFFFFFFF; ///< frame the shared composite split was last updated in
     plUInt32 m_uiTypeChangeCounter = 0xFFFFFFFF;
     CompositeSet m_Main;
     CompositeSet m_Shadow; ///< the main camera's split, without the trees that cast no shadow
@@ -152,11 +151,12 @@ private:
 
   struct GroupState
   {
-    SetState m_Main;
-    SetState m_Shadow;
+    // Main and shadow fit inline. Additional concurrent projections keep distinct offsets.
+    plHybridArray<SetState, 2> m_Views;
     CompositeState m_Composite;
   };
 
+  static void ReleaseViewSet(const plRenderDataManager* pRenderDataManager, SetState& ref_set);
   void ReleaseBatches(const plRenderDataManager* pRenderDataManager) const;
   void ReleaseCompositeSet(const plRenderDataManager* pRenderDataManager, CompositeSet& ref_set) const;
   void ReleaseCompositeBatch(const plRenderDataManager* pRenderDataManager, CompositeBatch& ref_batch) const;
