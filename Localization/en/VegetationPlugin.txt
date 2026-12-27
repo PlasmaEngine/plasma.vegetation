@@ -45,8 +45,8 @@ plVegetationTouchComponent::Crush;Crush;How far plants are pressed down while to
 plVegetationTypeAssetProperties::Lods;LODs;Meshes from highest to lowest detail with the screen-height fraction at which each turns on. A foliage composite as LOD 0 switches between its parts and its merged mesh by itself and needs no other LOD.
 plVegetationTypeAssetProperties::Composite;Composite;LOD 0 is a foliage composite: what its last transform built.
 plVegetationTypeAssetProperties::Materials;Material Overrides;Per material slot; leave empty to keep the mesh material.
-plVegetationTypeAssetProperties::Wind;Wind
-plVegetationTypeAssetProperties::Touch;Touch
+plVegetationTypeAssetProperties::Wind;Wind (Metadata);Exported for custom consumers. For built-in rendering, edit the vegetation material or composite skeleton.
+plVegetationTypeAssetProperties::Touch;Touch (Metadata);The built-in renderer uses material or bone settings and a shared world touch map. These values are exported for custom consumers.
 plVegetationTypeAssetProperties::Placement;Placement
 plVegetationTypeAssetProperties::Render;Rendering
 plVegetationTypeAssetLod::Mesh;Mesh
@@ -58,12 +58,12 @@ plVegetationTypeAssetWind::BranchFrequency;Branch Frequency
 plVegetationTypeAssetWind::EdgeAmplitude;Edge Amplitude (R);Multiplier for the red vertex channel: flutter at the outsides.
 plVegetationTypeAssetWind::EdgeFrequency;Edge Frequency
 plVegetationTypeAssetWind::PhaseScale;Phase Scale (G);Seconds of delay for a green vertex channel value of 1.
-plVegetationTypeAssetTouch::TouchStrength;Touch Strength;0 = rigid to characters, 1 = full bend.
-plVegetationTypeAssetTouch::Recovery;Recovery;How fast the plant springs back, per second.
-plVegetationTypeAssetTouch::Crush;Crush;How far touched vertices are pressed down.
-plVegetationTypeAssetTouch::CollisionPrefab;Collision Prefab;Instantiated for instances near characters so they block movement.
-plVegetationTypeAssetTouch::CollisionRadius;Collision Radius;Distance from a character within which collision prefabs exist.
-plVegetationTypeAssetTouch::TouchTag;Touch Tag;Reported to touch sources for audio and effects.
+plVegetationTypeAssetTouch::TouchStrength;Touch Strength;Exported hint. Use the material to set bend strength on ordinary foliage.
+plVegetationTypeAssetTouch::Recovery;Recovery;Suggested rate for game code. The world map uses a shared recovery rate.
+plVegetationTypeAssetTouch::Crush;Crush;Exported hint for custom consumers. Configure active touch sources to change the map.
+plVegetationTypeAssetTouch::CollisionPrefab;Collision Prefab (Metadata);Reference only. Add an explicit collider or spawn it from game code.
+plVegetationTypeAssetTouch::CollisionRadius;Collision Radius;Suggested range for custom spawning. No automatic collision is created.
+plVegetationTypeAssetTouch::TouchTag;Touch Tag;Available to game code. The stock plugin emits no touch event.
 plVegetationTypeAssetPlacement::MinScale;Min Scale
 plVegetationTypeAssetPlacement::MaxScale;Max Scale
 plVegetationTypeAssetPlacement::AlignToNormal;Align To Normal;0 = upright, 1 = follows the surface normal.

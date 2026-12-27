@@ -22,6 +22,7 @@
 #include <VegetationPlugin/Components/VegetationTouchComponent.h>
 #include <VegetationPlugin/Grass/GrassCoverageData.h>
 #include <VegetationPlugin/Grass/GrassRenderComponent.h>
+#include <VegetationPlugin/World/VegetationInteraction.h>
 #include <VegetationPlugin/World/VegetationWorldModule.h>
 
 #include <Shaders/Vegetation/Grass/GrassGpuData.h>
@@ -86,10 +87,15 @@ namespace
       const plMeshResourceHandle* pMesh = m_pMeshes != nullptr ? m_pMeshes->GetValue(uiTypeKey) : nullptr;
       const plUInt32 uiInstance = pMesh != nullptr ? plFoliageBonePool::RegisterInstance(m_uiWorldIndex, *pMesh) : InvalidInstance;
 
+#if defined(PL_INSTANCE_RIGID_FLAGS)
+      if (uiInstance != InvalidInstance)
+        plFoliageBonePool::SetInstanceInteraction(uiInstance, plVegetationInteraction::Wind(tree.m_Flags), plVegetationInteraction::Touch(tree.m_Flags));
+#endif
+
       // The tree shows its shared variant's wind-bent pose until now. Its own simulation takes over the variant's wind
       // sample point, stiffness and phase and starts bent, so the pose blend runs between two matching bends, and the
       // control then moves to the tree's own.
-      if (uiInstance != InvalidInstance && cvar_VegetationCompositeControlHandOff)
+      if (uiInstance != InvalidInstance && plVegetationInteraction::Wind(tree.m_Flags) && cvar_VegetationCompositeControlHandOff)
       {
         const plUInt32 uiVariant = m_pTiles != nullptr ? m_pTiles->GetTreeVariant(uiTypeKey, tree, m_fTileSize) : InvalidInstance;
         plFoliageBonePool::StartInstanceFromVariant(uiInstance, uiVariant, plMath::Max(cvar_VegetationCompositeControlBlendTime.GetValue(), 0.0f));
@@ -1955,7 +1961,7 @@ void plVegetationWorldModule::FillTreeBones(plUInt64 uiTypeKey, const plVegetati
   plFoliageBonePool::GetInstanceBones(tree.m_uiBoneInstance, out_bones);
 
   plUInt32 uiSharedOffset = 0, uiSharedBones = 0;
-  if (m_WindTiles.GetTreePalette(uiTypeKey, tree, m_fWindTileSize, uiSharedOffset, uiSharedBones))
+  if (plVegetationInteraction::Wind(tree.m_Flags) && m_WindTiles.GetTreePalette(uiTypeKey, tree, m_fWindTileSize, uiSharedOffset, uiSharedBones))
   {
     out_bones.Flags |= FOLIAGE_BONES_FLAG_SHARED;
     out_bones.SharedPaletteOffset = uiSharedOffset;

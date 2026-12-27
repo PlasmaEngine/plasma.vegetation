@@ -15,6 +15,7 @@
 #include <RendererFoundation/Resources/DynamicBuffer.h>
 #include <VegetationPlugin/Components/VegetationCellComponent.h>
 #include <VegetationPlugin/World/VegetationCellShell.h>
+#include <VegetationPlugin/World/VegetationInteraction.h>
 #include <VegetationPlugin/World/VegetationWorldModule.h>
 
 #include <Shaders/Vegetation/FoliageBonesData.h>
@@ -591,6 +592,7 @@ void plVegetationCellComponent::BuildBatches(const plVegetationCellGroup& group,
         const plVec4 vCustomData(fLower, fUpper, fRadius * inst.m_fScale, fBand);
 
         plRenderDataManager::FillPerInstanceData(instanceData[k], nullptr, transform, uiOwnerId, color, vCustomData, fRadius * inst.m_fScale, uiSeed);
+        instanceData[k].NumSkinningTransforms = plVegetationInteraction::RigidOptions(inst.m_Flags);
       }
     }
   }
@@ -1026,6 +1028,7 @@ void plVegetationCellComponent::FillCompositeSet(const plVegetationCellGroup& gr
       if (uiImpostorCursor < ref_set.m_Impostor.m_uiCount)
       {
         plRenderDataManager::FillPerInstanceData(impostorData[uiImpostorCursor], nullptr, tree, uiOwnerId, color, vImpostorData, fTreeRadius, MakeInstanceSeed(inst, FOLIAGE_REPRESENTATION_IMPOSTOR));
+        impostorData[uiImpostorCursor].NumSkinningTransforms = plVegetationInteraction::RigidOptions(inst.m_Flags);
         ref_set.m_Impostor.m_Trees[uiImpostorCursor] = i;
         ++uiImpostorCursor;
       }
@@ -1045,6 +1048,7 @@ void plVegetationCellComponent::FillCompositeSet(const plVegetationCellGroup& gr
       // CustomData as the other types write it, the LOD crossfade only in a hand-off. The merged mesh's bones come from
       // its vertices (TexCoord1), so Wind stays zero.
       plRenderDataManager::FillPerInstanceData(mergedData[uiSlot], nullptr, tree, uiOwnerId, color, bFades ? vFadeData : plVec4(0.0f, 1.0e9f, fTreeRadius, 0.0f), fTreeRadius, MakeInstanceSeed(inst, FOLIAGE_REPRESENTATION_MERGED));
+      mergedData[uiSlot].NumSkinningTransforms = plVegetationInteraction::RigidOptions(inst.m_Flags);
       ref_set.m_Merged.m_Trees[uiSlot] = i;
       if (bFades)
         ++uiMergedFadeCursor;
@@ -1068,6 +1072,7 @@ void plVegetationCellComponent::FillCompositeSet(const plVegetationCellGroup& gr
 
       plPerInstanceData& data = partData[p][partCursor[p]];
       plRenderDataManager::FillPerInstanceData(data, nullptr, plTransform::MakeGlobalTransform(tree, placement.m_Transform), uiOwnerId, color, plVec4(0.0f, 1.0e9f, fRadius, 0.0f), fRadius, uiSeed);
+      data.NumSkinningTransforms = plVegetationInteraction::RigidOptions(inst.m_Flags);
       // Parts without a bone of their own keep their vertex bones: an all-zero Wind.
       data.Wind = placement.EncodeBones();
 
@@ -1606,6 +1611,7 @@ bool plVegetationCellComponent::BuildMergedCell(const plVegetationCellGroup& gro
 
         const float fTreeRadius = fRadius * inst.m_fScale;
         plRenderDataManager::FillPerInstanceData(data[k], nullptr, tree, uiOwnerId, seedColors[inst.m_uiColorSeed], plVec4(0.0f, 1.0e9f, fTreeRadius, 0.0f), fTreeRadius, MakeInstanceSeed(inst, FOLIAGE_REPRESENTATION_IMPOSTOR));
+        data[k].NumSkinningTransforms = plVegetationInteraction::RigidOptions(inst.m_Flags);
         ++k;
       }
       ref_batch.m_uiCount = k;
@@ -1794,6 +1800,7 @@ void plVegetationCellComponent::BuildRTGroup(const plVegetationCellGroup& group,
     const plUInt32 uiSeed = plHashingUtils::StableHash32(&inst.m_vPosition, sizeof(plVec3)) ^ inst.m_uiColorSeed;
     const plVec4 vCustomData(0.0f, 1.0e9f, fInstanceRadius, 0.0f);
     plRenderDataManager::FillPerInstanceData(instanceData[i], nullptr, transform, uiOwnerId, seedColors[inst.m_uiColorSeed], vCustomData, fInstanceRadius, uiSeed);
+    instanceData[i].NumSkinningTransforms = plVegetationInteraction::RigidOptions(inst.m_Flags);
   }
 
   plSharedPtr<plSceneRegistryRTChunk> pChunk = PL_DEFAULT_NEW(plSceneRegistryRTChunk);
