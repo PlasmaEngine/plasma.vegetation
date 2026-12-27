@@ -434,6 +434,52 @@ PL_CREATE_SIMPLE_TEST(Vegetation, TypeFileVersions)
   }
 }
 
+PL_CREATE_SIMPLE_TEST(Vegetation, LayerReplacementAndStrokeUndo)
+{
+  plVegetationLayerData layer;
+  const plVec2 center(2.0f, 4.0f);
+  PL_TEST_BOOL(layer.AddClearing(center, 3.0f));
+  plDataBuffer empty;
+  PL_TEST_BOOL(layer.FromBuffer(empty).Succeeded());
+  PL_TEST_BOOL(layer.m_Clearings.IsEmpty() && layer.m_Entries.IsEmpty());
+  PL_TEST_BOOL(layer.AddClearing(center, 3.0f));
+
+  layer.GetOrAddEntry("oak").m_Instances.ExpandAndGetRef().m_uiColorSeed = 41;
+  plDataBuffer blob;
+  layer.ToBuffer(blob);
+  PL_TEST_INT(blob[0], 2);
+  for (plUInt32 i = 1; i < blob.GetCount(); ++i)
+  {
+    plDataBuffer partial = blob;
+    partial.SetCount(i);
+    PL_TEST_BOOL(layer.FromBuffer(partial).Failed());
+    PL_TEST_INT(layer.GetInstanceCount(), 1);
+    PL_TEST_INT(layer.m_Clearings.GetCount(), 1);
+  }
+
+  plVegetationLayerComponent component;
+  plGrassCoverageData grass;
+  component.SetStrokePreview(layer, grass);
+  component.ClearStrokePreview();
+  PL_TEST_BOOL(component.GetLayerData().m_Clearings.IsEmpty());
+  PL_TEST_INT(component.GetInstanceCount(), 0);
+
+  component.SetData(blob);
+  component.SetData(empty);
+  PL_TEST_BOOL(component.GetLayerData().m_Clearings.IsEmpty());
+  PL_TEST_INT(component.GetInstanceCount(), 0);
+  component.SetStrokePreview(layer, grass);
+  component.SetGrassCoverageBlob(empty);
+  PL_TEST_BOOL(component.GetLayerData().m_Clearings.IsEmpty());
+
+  layer.m_Clearings.Clear();
+  layer.ToBuffer(blob);
+  PL_TEST_INT(blob[0], 1);
+  component.SetData(blob);
+  PL_TEST_INT(component.GetInstanceCount(), 1);
+  PL_TEST_BOOL(component.GetLayerData().m_Clearings.IsEmpty());
+}
+
 PL_CREATE_SIMPLE_TEST(Vegetation, LayerClearings)
 {
   plVegetationLayerData data;

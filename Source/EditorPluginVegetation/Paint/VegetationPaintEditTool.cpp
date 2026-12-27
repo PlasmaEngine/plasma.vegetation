@@ -203,20 +203,10 @@ bool plVegetationPaintEditTool::LoadLayerData(plVegetationLayerData& out_data, p
   out_layer = pComponent->GetGuid();
 
   const plVariant value = pComponent->GetTypeAccessor().GetValue("Data");
-  if (value.IsA<plDataBuffer>())
-  {
-    out_data.FromBuffer(value.Get<plDataBuffer>()).IgnoreResult();
-  }
-  else
-  {
-    out_data = plVegetationLayerData();
-  }
-
   const plVariant grass = pComponent->GetTypeAccessor().GetValue("GrassCoverage");
-  if (!grass.IsA<plDataBuffer>() || out_grass.FromBuffer(grass.Get<plDataBuffer>()).Failed())
-  {
-    out_grass.Clear();
-  }
+  if (!value.IsA<plDataBuffer>() || !grass.IsA<plDataBuffer>() ||
+      out_data.FromBuffer(value.Get<plDataBuffer>()).Failed() || out_grass.FromBuffer(grass.Get<plDataBuffer>()).Failed())
+    return false;
 
   // The layer's Grass Texel Size is the grid new texels land on.
   const plVariant texelSize = pComponent->GetTypeAccessor().GetValue("GrassTexelSize");
@@ -249,7 +239,7 @@ void plVegetationPaintEditTool::BeginStroke(plVegetationBrushMode::Enum mode, bo
 
   if (!LoadLayerData(m_StrokeData, m_StrokeGrass, m_LayerTransform, m_StrokeLayer))
   {
-    plLog::Warning("Vegetation: no target layer selected. Pick or create a layer in the Vegetation panel.");
+    plLog::Warning("Select a readable vegetation layer before starting an edit.");
     return;
   }
 
@@ -370,7 +360,7 @@ void plVegetationPaintEditTool::FillWithPanelSettings(const plVec2& vCenter, con
   const plDocumentObject* pComponent = GetLayerComponentObject();
   if (pComponent == nullptr)
   {
-    plLog::Warning("Vegetation: no target layer selected. Pick or create a layer in the Vegetation panel.");
+    plLog::Warning("Select a readable vegetation layer before starting an edit.");
     return;
   }
 
@@ -409,7 +399,7 @@ void plVegetationPaintEditTool::FillRect(const plVec3& vCorner0, const plVec3& v
   const plDocumentObject* pComponent = GetLayerComponentObject();
   if (pComponent == nullptr)
   {
-    plLog::Warning("Vegetation: no target layer selected. Pick or create a layer in the Vegetation panel.");
+    plLog::Warning("Select a readable vegetation layer before starting an edit.");
     return;
   }
 
@@ -433,7 +423,7 @@ void plVegetationPaintEditTool::FillLayer()
   plUuid layer;
   if (!LoadLayerData(data, grass, layerTransform, layer))
   {
-    plLog::Warning("Vegetation: no target layer selected. Pick or create a layer in the Vegetation panel.");
+    plLog::Warning("Select a readable vegetation layer before starting an edit.");
     return;
   }
 

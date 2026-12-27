@@ -40,48 +40,47 @@ void plVegetationLayerData::Serialize(plStreamWriter& inout_stream) const
 
 plResult plVegetationLayerData::Deserialize(plStreamReader& inout_stream)
 {
-  m_Entries.Clear();
-  m_Clearings.Clear();
-
+  // Read a complete replacement before changing the layer backing a live brush preview.
+  plVegetationLayerData parsed;
   plUInt8 uiVersion = 0;
-  inout_stream >> uiVersion;
-  if (uiVersion < 1 || uiVersion > 2)
+  if (inout_stream.ReadBytes(&uiVersion, sizeof(uiVersion)) != sizeof(uiVersion) || uiVersion < 1 || uiVersion > 2)
     return PL_FAILURE;
 
   plUInt32 uiEntries = 0;
-  inout_stream >> uiEntries;
-
+  PL_SUCCEED_OR_RETURN(inout_stream.ReadDWordValue(&uiEntries));
   for (plUInt32 e = 0; e < uiEntries; ++e)
   {
-    auto& entry = m_Entries.ExpandAndGetRef();
-    inout_stream >> entry.m_sType;
+    auto& entry = parsed.m_Entries.ExpandAndGetRef();
+    PL_SUCCEED_OR_RETURN(inout_stream.ReadString(entry.m_sType));
 
     plUInt32 uiCount = 0;
-    inout_stream >> uiCount;
-    entry.m_Instances.SetCountUninitialized(uiCount);
-
+    PL_SUCCEED_OR_RETURN(inout_stream.ReadDWordValue(&uiCount));
     for (plUInt32 i = 0; i < uiCount; ++i)
     {
-      auto& inst = entry.m_Instances[i];
-      inout_stream >> inst.m_vPosition;
-      inout_stream >> inst.m_qRotation;
-      inout_stream >> inst.m_fScale;
-      inout_stream >> inst.m_uiColorSeed;
+      // Match the vector and quaternion stream operators' packed byte representation.
+      auto& inst = entry.m_Instances.ExpandAndGetRef();
+      if (inout_stream.ReadBytes(&inst.m_vPosition, sizeof(plVec3)) != sizeof(plVec3) ||
+          inout_stream.ReadBytes(&inst.m_qRotation, sizeof(plQuat)) != sizeof(plQuat) ||
+          inout_stream.ReadDWordValue(&inst.m_fScale).Failed() ||
+          inout_stream.ReadBytes(&inst.m_uiColorSeed, sizeof(plUInt8)) != sizeof(plUInt8))
+        return PL_FAILURE;
     }
   }
 
   if (uiVersion >= 2)
   {
     plUInt32 uiCount = 0;
-    inout_stream >> uiCount;
-    m_Clearings.SetCountUninitialized(uiCount);
-    for (auto& clearing : m_Clearings)
+    PL_SUCCEED_OR_RETURN(inout_stream.ReadDWordValue(&uiCount));
+    for (plUInt32 i = 0; i < uiCount; ++i)
     {
-      inout_stream >> clearing.m_vCenter;
-      inout_stream >> clearing.m_fRadius;
+      auto& clearing = parsed.m_Clearings.ExpandAndGetRef();
+      if (inout_stream.ReadBytes(&clearing.m_vCenter, sizeof(plVec2)) != sizeof(plVec2) ||
+          inout_stream.ReadDWordValue(&clearing.m_fRadius).Failed())
+        return PL_FAILURE;
     }
   }
 
+  *this = std::move(parsed);
   return PL_SUCCESS;
 }
 
@@ -106,10 +105,12 @@ void plVegetationLayerData::ToBuffer(plDataBuffer& out_buffer) const
 
 plResult plVegetationLayerData::FromBuffer(const plDataBuffer& buffer)
 {
-  m_Entries.Clear();
-
   if (buffer.IsEmpty())
+  {
+    m_Entries.Clear();
+    m_Clearings.Clear();
     return PL_SUCCESS;
+  }
 
   auto* pContext = plStringDeduplicationReadContext::GetContext();
   if (pContext != nullptr)

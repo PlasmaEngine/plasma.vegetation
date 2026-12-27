@@ -213,11 +213,11 @@ plResult plGrassCoverageData::Deserialize(plStreamReader& inout_stream, plUInt64
   };
 
   plUInt8 uiVersion = 0;
-  inout_stream >> uiVersion;
-  if (uiVersion != 1)
+  if (inout_stream.ReadBytes(&uiVersion, sizeof(uiVersion)) != sizeof(uiVersion) || uiVersion != 1)
     return Fail();
 
-  inout_stream >> m_fTexelSize;
+  if (inout_stream.ReadDWordValue(&m_fTexelSize).Failed())
+    return Fail();
   m_fTexelSize = ClampTexelSize(m_fTexelSize);
 
   plUInt32 uiEntries = 0;
@@ -236,7 +236,8 @@ plResult plGrassCoverageData::Deserialize(plStreamReader& inout_stream, plUInt64
   for (plUInt32 e = 0; e < uiEntries; ++e)
   {
     auto& entry = m_Entries.ExpandAndGetRef();
-    inout_stream >> entry.m_sType;
+    if (inout_stream.ReadString(entry.m_sType).Failed())
+      return Fail();
 
     plUInt32 uiTiles = 0;
     if (inout_stream.ReadDWordValue(&uiTiles).Failed())
@@ -253,11 +254,9 @@ plResult plGrassCoverageData::Deserialize(plStreamReader& inout_stream, plUInt64
     for (plUInt32 t = 0; t < uiTiles; ++t)
     {
       plGrassCoverageTile tile;
-      inout_stream >> tile.m_iX;
-      inout_stream >> tile.m_iY;
-      inout_stream >> tile.m_fBaseHeight;
-
-      if (inout_stream.ReadBytes(tile.m_Texels, sizeof(tile.m_Texels)) != sizeof(tile.m_Texels))
+      if (inout_stream.ReadWordValue(&tile.m_iX).Failed() || inout_stream.ReadWordValue(&tile.m_iY).Failed() ||
+          inout_stream.ReadDWordValue(&tile.m_fBaseHeight).Failed() ||
+          inout_stream.ReadBytes(tile.m_Texels, sizeof(tile.m_Texels)) != sizeof(tile.m_Texels))
         return Fail();
 
       entry.m_Tiles.Insert(plGrassCoverageTile::MakeKey(tile.m_iX, tile.m_iY), tile);
