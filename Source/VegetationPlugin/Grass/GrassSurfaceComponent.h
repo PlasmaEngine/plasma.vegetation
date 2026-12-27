@@ -5,6 +5,7 @@
 #include <RendererCore/Meshes/CpuMeshResource.h>
 #include <RendererCore/Meshes/MeshResource.h>
 #include <VegetationPlugin/Grass/GrassGpuManager.h>
+#include <VegetationPlugin/Grass/GrassResidencyPolicy.h>
 #include <VegetationPlugin/Grass/GrassTypeResource.h>
 
 class PL_VEGETATIONPLUGIN_DLL plGrassSurfaceComponentManager : public plComponentManager<class plGrassSurfaceComponent>
@@ -69,7 +70,7 @@ public:
 
 private:
   friend class plGrassSurfaceComponentManager;
-  void Update(bool bShadowSettingsChanged);
+  void Update(bool bShadowSettingsChanged, plUInt32& ref_uiRetryBudget);
   bool UpdateTypeSettings();
   void Rebuild();
   void ReleaseGpu();
@@ -87,6 +88,7 @@ private:
   plMaterialResourceHandle m_hDefaultMaterial;
   plDynamicArray<float> m_VertexLengths;
   bool m_bRebuild = true;
+  plGrassResidency::SurfaceRetry m_Retry;
   float m_fTextureAspect = 1.0f;
   plVec3 m_vBuiltScale = plVec3(1.0f);
 

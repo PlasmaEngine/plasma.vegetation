@@ -778,6 +778,19 @@ void plVegetationWorldModule::UpdateGrass(const plWorldModule::UpdateContext& co
   PL_IGNORE_UNUSED(context);
   PL_PROFILE_SCOPE("Vegetation.UpdateGrass");
 
+  if (!plGrassGpuManager::IsEnabled())
+  {
+    for (GrassLayerSource* pSource : m_GrassSources)
+    {
+      DestroyGrassSource(*pSource, false);
+      PL_DEFAULT_DELETE(pSource);
+    }
+    m_GrassSources.Clear();
+    m_uiGrassResidentTiles = m_uiGrassPendingTiles = 0;
+    m_bGrassRefusing = m_bGrassPressure = false;
+    return;
+  }
+
   for (GrassLayerSource* pSource : m_GrassSources)
   {
     pSource->m_bSeen = false;
@@ -830,6 +843,16 @@ void plVegetationWorldModule::UpdateGrass(const plWorldModule::UpdateContext& co
         if (!PrepareGrassSource(source, layer))
           continue;
 
+        if (plGrassGpuManager::ConsumeRegrowRequest(uiWorldIndex, source.m_hSource))
+        {
+          source.m_bIndexed = false;
+          source.m_Tiles.Clear();
+          source.m_bBoundsDirty = true;
+          m_bGrassRefusing = false;
+          if (source.m_LastCasterBox.IsValid())
+            plVirtualShadowPool::InvalidateStaticCasters(GetWorld(), source.m_LastCasterBox);
+        }
+
         source.m_pEntry = &entry;
         source.m_fTexelSize = coverage.m_fTexelSize;
         source.m_LayerTransform = layer.GetOwner()->GetGlobalTransform();
@@ -856,8 +879,11 @@ void plVegetationWorldModule::UpdateGrass(const plWorldModule::UpdateContext& co
   if (!m_GrassSources.IsEmpty())
   {
     UpdateGrassCameras();
-    StreamGrassTiles();
-    UpdateGrassBudgetThinning();
+    if (plGrassGpuManager::CanQueueGrowth(uiWorldIndex))
+    {
+      StreamGrassTiles();
+      UpdateGrassBudgetThinning();
+    }
 
     for (GrassLayerSource* pSource : m_GrassSources)
     {

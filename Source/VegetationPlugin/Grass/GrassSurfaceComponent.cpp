@@ -158,9 +158,26 @@ bool plGrassSurfaceComponent::UpdateTypeSettings()
   return true;
 }
 
-void plGrassSurfaceComponent::Update(bool bShadowSettingsChanged)
+void plGrassSurfaceComponent::Update(bool bShadowSettingsChanged, plUInt32& ref_uiRetryBudget)
 {
   PL_PROFILE_SCOPE("Grass.Update");
+
+  if (!plGrassGpuManager::IsEnabled())
+  {
+    if (!m_hSource.IsInvalidated())
+      ReleaseGpu();
+    m_bRebuild = true;
+    m_Retry.Request();
+    return;
+  }
+
+  if (plGrassGpuManager::ConsumeRegrowRequest(GetWorld()->GetIndex(), m_hSource))
+  {
+    m_bRebuild = true;
+    m_uiStrandCount = 0;
+    m_LocalBounds = plBoundingBox::MakeInvalid();
+    m_Retry.Request();
+  }
 
   // A new shadow setting changes what this caster contributes over its whole footprint.
   if (bShadowSettingsChanged)
@@ -218,7 +235,7 @@ void plGrassSurfaceComponent::Update(bool bShadowSettingsChanged)
   m_bRebuild |= m_fTextureAspect != fAspect;
   m_fTextureAspect = fAspect;
 
-  if (m_bRebuild)
+  if (m_bRebuild && plGrassGpuManager::CanQueueGrowth(GetWorld()->GetIndex()) && m_Retry.Admit(ref_uiRetryBudget))
     Rebuild();
 
   if (!m_hSource.IsInvalidated() && transform != m_UploadedTransform)
@@ -234,14 +251,20 @@ void plGrassSurfaceComponent::Update(bool bShadowSettingsChanged)
 void plGrassSurfaceComponent::Rebuild()
 {
   m_bRebuild = false;
-  m_uiStrandCount = 0;
-  m_LocalBounds = plBoundingBox::MakeInvalid();
   m_vBuiltScale = GetOwner()->GetGlobalTransform().m_vScale.Abs();
 
   const plUInt32 uiWorldIndex = GetWorld()->GetIndex();
-  plGrassGpuManager::Free(uiWorldIndex, m_hSource);
-
-  PL_SCOPE_EXIT(InvalidateCachedShadows());
+  plBoundingBox nextBounds = plBoundingBox::MakeInvalid();
+  bool bKeepSource = false;
+  PL_SCOPE_EXIT(
+    if (!bKeepSource)
+    {
+      plGrassGpuManager::Free(uiWorldIndex, m_hSource);
+      m_uiStrandCount = 0;
+      m_LocalBounds = plBoundingBox::MakeInvalid();
+    }
+    InvalidateCachedShadows();
+  );
 
   if (!m_hCpuMesh.IsValid() || m_Settings.m_fStrandsPerSquareMeter <= 0 || m_Settings.m_fLength <= 0)
     return;
@@ -367,21 +390,32 @@ void plGrassSurfaceComponent::Rebuild()
 
     // Includes every possible constrained pose, card width and camera bend.
     const float fRadius = (fLength * (m_Settings.m_bProceduralBlades ? (3.0f + m_Settings.m_fWidth * m_Settings.m_fBladeWidth * 3.0f) : (1.8f + m_Settings.m_fWidth * fAtlasAspect * m_fTextureAspect * 0.5f)) + (m_Settings.m_bProceduralBlades ? m_Settings.m_fGroundCoverMaxSize : 0.0f)) * fScaleRatio;
-    m_LocalBounds.ExpandToInclude(plBoundingBox::MakeFromCenterAndHalfExtents(vRoot, plVec3(fRadius)));
+    nextBounds.ExpandToInclude(plBoundingBox::MakeFromCenterAndHalfExtents(vRoot, plVec3(fRadius)));
   }
 
   const plTransform transform = GetOwner()->GetGlobalTransform();
-  m_hSource = plGrassGpuManager::AllocateSource(uiWorldIndex, m_Settings, transform, m_fTextureAspect);
-  m_UploadedTransform = transform;
+  if (m_hSource.IsInvalidated())
+  {
+    m_hSource = plGrassGpuManager::AllocateSource(uiWorldIndex, m_Settings, transform, m_fTextureAspect);
+    m_UploadedTransform = transform;
+  }
+  bKeepSource = true;
 
   plBoundingBox rootBounds = plBoundingBox::MakeInvalid();
   for (const plGrassStrandStatic& strand : strands)
     rootBounds.ExpandToInclude(strand.Root);
 
-  if (plGrassGpuManager::UploadRoots(uiWorldIndex, m_hSource, strands, rootBounds).Succeeded())
+  if (plGrassGpuManager::ReplaceSurfaceRoots(uiWorldIndex, m_hSource, strands, rootBounds, &m_Settings, m_fTextureAspect).Succeeded())
+  {
     m_uiStrandCount = uiStrandCount;
+    m_LocalBounds = nextBounds;
+  }
   else
-    m_LocalBounds = plBoundingBox::MakeInvalid();
+  {
+    // Keep the last admitted bounds and retry at a bounded rate while the pool is full.
+    m_bRebuild = true;
+    m_Retry.Request(15);
+  }
 }
 
 void plGrassSurfaceComponent::ReleaseGpu()
@@ -530,9 +564,10 @@ void plGrassSurfaceComponentManager::Update(const plWorldModule::UpdateContext& 
   m_bShadowsEnabled = bShadows;
   m_fShadowDistanceScale = fShadowDistanceScale;
 
+  plUInt32 uiRetryBudget = plGrassResidency::SurfaceRetry::BudgetPerUpdate;
   for (auto it = m_ComponentStorage.GetIterator(context.m_uiFirstComponentIndex, context.m_uiComponentCount); it.IsValid(); ++it)
     if (it->IsActiveAndInitialized())
-      it->Update(bShadowSettingsChanged);
+      it->Update(bShadowSettingsChanged, uiRetryBudget);
 
   // The simulation distance reference and time step of this world's grass pool.
   plVec3 vCamera = plVec3::MakeZero();

@@ -2,6 +2,7 @@
 #include <Core/WorldSerializer/WorldReader.h>
 #include <Core/WorldSerializer/WorldWriter.h>
 #include <Foundation/Basics.h>
+#include <Foundation/Configuration/CVar.h>
 #include <Foundation/Configuration/Startup.h>
 #include <Foundation/IO/FileSystem/FileSystem.h>
 #include <Foundation/IO/MemoryStream.h>
@@ -137,6 +138,43 @@ PL_CREATE_SIMPLE_TEST(Grass, SurfaceGenerationAndSerialization)
       world.Update();
       PL_TEST_INT(pGrass->GetStrandCount(), uiExpectedStrands);
       PL_TEST_INT(UsedPages(), 1);
+    }
+
+    PL_TEST_BLOCK(plTestBlock::Enabled, "Regrowth keeps prior strands under pressure and resumes from current input")
+    {
+      auto* budget = static_cast<plCVarInt*>(plCVar::FindCVarByName("Vegetation.Grass.MaxStrands"));
+      auto* enabled = static_cast<plCVarBool*>(plCVar::FindCVarByName("Vegetation.Grass.Enable"));
+      if (PL_TEST_BOOL(budget != nullptr && enabled != nullptr))
+      {
+        const plInt32 oldBudget = *budget;
+        const bool oldEnabled = *enabled;
+        PL_SCOPE_EXIT(*budget = oldBudget; *enabled = oldEnabled;);
+
+        *budget = GRASS_PAGE_SIZE;
+        pOwner->SetLocalScaling(plVec3(16));
+        world.Update();
+        PL_TEST_INT(pGrass->GetStrandCount(), uiExpectedStrands);
+        PL_TEST_INT(UsedPages(), 1);
+        *budget = 2 * GRASS_PAGE_SIZE;
+        for (plUInt32 i = 0; i < 16; ++i)
+          world.Update();
+        PL_TEST_INT(pGrass->GetStrandCount(), 2 * GRASS_PAGE_SIZE);
+        PL_TEST_INT(UsedPages(), 2);
+
+        *enabled = false;
+        for (plUInt32 i = 0; i < 64; ++i)
+        {
+          pOwner->SetLocalScaling(plVec3(1.0f + (i % 3)));
+          world.Update();
+          PL_TEST_INT(UsedPages(), 0);
+        }
+
+        *enabled = true;
+        pOwner->SetLocalScaling(plVec3(1));
+        world.Update();
+        PL_TEST_INT(pGrass->GetStrandCount(), uiExpectedStrands);
+        PL_TEST_INT(UsedPages(), 1);
+      }
     }
 
     PL_TEST_BLOCK(plTestBlock::Enabled, "Scene serialization preserves settings")
